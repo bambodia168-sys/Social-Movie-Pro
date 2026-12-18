@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -43,6 +44,12 @@ def installed(key):
 def _update(key, **values):
     with _lock: state.setdefault(key,{}).update(values)
 
+def _candidate_size(candidate):
+    if isinstance(candidate,tuple):
+        root,pattern=candidate
+        return max((size(p) for p in root.glob(pattern)),default=0)
+    return size(candidate)
+
 def _progress(key):
     """Count finalized or partial bytes once per remote file, even without symlinks."""
     plan=_plans.get(key)
@@ -51,7 +58,7 @@ def _progress(key):
     for count, candidates in plan:
         if count is None: return {}
         total += count
-        received += min(count,max((size(p) for p in candidates),default=0))
+        received += min(count,max((_candidate_size(p) for p in candidates),default=0))
     now=time.monotonic()
     prior=_samples.get(key)
     speed=prior[2] if prior else 0
@@ -92,11 +99,48 @@ def reserve(keys):
         for key in keys:
             state[key]={"status":"queued","phase":"queued","error":None}
 
+def _windows_downloads():
+    return os.name == "nt"
+
+def _matches_blob(path, expected_size, blob):
+    """Check LFS SHA-256 or Git blob SHA-1 before accepting legacy bytes."""
+    if size(path) != expected_size or not path.is_file(): return False
+    if not blob or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",blob): return False
+    digest = hashlib.sha256() if len(blob)==64 else hashlib.sha1()
+    if len(blob)==40: digest.update(f"blob {expected_size}\0".encode())
+    with path.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""): digest.update(chunk)
+    return digest.hexdigest()==blob
+
+def _download_windows_file(repo, revision, snapshot, cache, name, length, blob, hf_download):
+    """Use the public local_dir API; no Windows symlink privilege needed.
+    Reuse validated files in place or copy an orphaned completed blob atomically.
+    """
+    target=snapshot/name
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if _matches_blob(target,length,blob): return
+    cached=cache/"blobs"/blob if blob else None
+    if cached and _matches_blob(cached,length,blob):
+        temporary=target.with_name(target.name+".smp-copy")
+        try:
+            shutil.copyfile(cached,temporary)
+            os.replace(temporary,target)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return
+    # Remove only the invalid required file, not other models or cache contents.
+    # Otherwise stale local metadata might cause HF to return the same damaged file.
+    if target.is_symlink() or target.is_file(): target.unlink()
+    path=Path(hf_download(repo_id=repo,filename=name,revision=revision,local_dir=str(snapshot),
+                          cache_dir=str(MODELS/"hf"),token=False))
+    if path.resolve()!=target.resolve() or not _matches_blob(target,length,blob):
+        raise RuntimeError(f"Model checksum verification failed: {name}")
+
 def _hf_download(key):
     # HTTP mode writes true partial bytes to the existing HF cache. This also
     # lets the old v0.1.1 cache resume instead of downloading a second copy.
     os.environ["HF_HUB_DISABLE_XET"]="1"
-    from huggingface_hub import HfApi,snapshot_download
+    from huggingface_hub import HfApi,snapshot_download,hf_hub_download
     repo=CATALOG[key]["repo"]
     pin=MODELS/(key+".revision")
     info=HfApi().model_info(repo, revision=pin.read_text().strip() if pin.exists() else None, files_metadata=True, token=False)
@@ -105,7 +149,7 @@ def _hf_download(key):
     pin.write_text(revision,encoding="utf-8")
     cache=MODELS/"hf"/("models--"+repo.replace("/","--"))
     snapshot=cache/"snapshots"/revision
-    plan=[]; files={}
+    plan=[]; files={}; blobs={}; windows=_windows_downloads()
     siblings=info.siblings or []
     names={s.rfilename for s in siblings}
     if key=="whisper":
@@ -121,9 +165,16 @@ def _hf_download(key):
         if length is None: raise RuntimeError("Model metadata missing size for "+name)
         lfs=sibling.lfs
         blob=(getattr(lfs,"sha256",None) or sibling.blob_id)
-        paths=[snapshot/name]
-        if blob and re.fullmatch(r"[0-9a-f]+",blob):
-            paths += [cache/"blobs"/blob, cache/"blobs"/(blob+".incomplete")]
+        if not blob or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",blob):
+            raise RuntimeError("Model metadata missing valid checksum for "+name)
+        paths=[snapshot/name,cache/"blobs"/blob]
+        if windows:
+            # The local_dir downloader uses an etag-specific partial file.
+            # Look it up on every poll, as it may not exist yet.
+            paths.append((snapshot/".cache"/"huggingface"/"download",f"*.{blob}.incomplete"))
+        else:
+            paths.append(cache/"blobs"/(blob+".incomplete"))
+        blobs[name]=blob
         files[name]=int(length)
         plan.append((int(length),paths))
     required={"config.json","model.bin","tokenizer.json","vocabulary.txt"} if key=="whisper" else {"config.json","sentencepiece.bpe.model","model.safetensors" if "model.safetensors" in names else "pytorch_model.bin"}
@@ -131,7 +182,14 @@ def _hf_download(key):
     with _lock:
         _plans[key]=plan; _samples.pop(key,None)
     _update(key,phase="transferring")
-    path=Path(snapshot_download(repo_id=repo,revision=revision,cache_dir=str(MODELS/"hf"),max_workers=1,token=False,allow_patterns=list(files)))
+    if windows:
+        # Do not call snapshot_download in HF cache mode on Windows.
+        # The local_dir API writes regular files without symbolic links.
+        for name,length in files.items():
+            _download_windows_file(repo,revision,snapshot,cache,name,length,blobs[name],hf_hub_download)
+        path=snapshot
+    else:
+        path=Path(snapshot_download(repo_id=repo,revision=revision,cache_dir=str(MODELS/"hf"),max_workers=1,token=False,allow_patterns=list(files)))
     _update(key,phase="verifying")
     for name,n in files.items():
         if size(path/name)!=n: raise RuntimeError(f"Incomplete model file: {name}")
@@ -191,7 +249,10 @@ async def install(key):
         await asyncio.to_thread(download,key)
         _update(key,status="installed",phase="complete",error=None,percent=100)
     except Exception as exc:
-        _update(key,status="failed",phase="failed",error=str(exc)[:500])
+        message=str(exc)
+        if getattr(exc,"winerror",None)==1314:
+            message="Windows denied a symbolic link. Retry using the updated model downloader; existing models are preserved. "+message
+        _update(key,status="failed",phase="failed",error=message[:500])
 
 async def install_many(keys):
     for key in keys: await install(key)
