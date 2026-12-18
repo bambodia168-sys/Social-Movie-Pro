@@ -8,6 +8,7 @@ from subprocess import run
 from subtitles import parse_srt, export_srt
 from voices import VOICES
 from pipeline import render, probe
+from audio_sync import mix_timeline
 from quality import validate_output
 
 class TestWorkflow(unittest.TestCase):
@@ -32,6 +33,23 @@ class TestWorkflow(unittest.TestCase):
             self.assertTrue(output.with_suffix(".qc.json").exists())
             validate_output(source,output,probe)
             with self.assertRaises(FileExistsError): render(source,wav,output)
+    def test_subtitles_and_watermark(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d); source=d/"source.mp4"; wav=d/"voice.wav"; output=d/"output.mp4"; logo=d/"logo.png"; srt=d/"khmer.srt"
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=160x128:r=25:d=2","-f","lavfi","-i","sine=f=440:d=2","-c:v","libx264","-c:a","aac","-shortest",str(source)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","sine=f=880:d=2",str(wav)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=red:s=32x32","-frames:v","1","-threads","1",str(logo)],check=True)
+            srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nសួស្តី\n",encoding="utf-8")
+            render(source,wav,output,logo,.7,.5,.5,.2,srt)
+            self.assertIn("subtitle",{v["codec_type"] for v in probe(output)["streams"]})
+    def test_ducking(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d); bg=d/"bg.wav"; clip=d/"clip.wav"; out=d/"out.wav"
+            for name,seconds in [(bg,3),(clip,1)]:
+                run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"sine=f=440:d={seconds}","-ac","2",str(name)],check=True)
+            mix_timeline(bg,[(clip,.25)],out,.55,True)
+            from audio_sync import duration
+            self.assertAlmostEqual(duration(out),3,delta=.1)
     def test_batch_50(self):
         import database
         import server

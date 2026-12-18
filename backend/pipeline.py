@@ -9,6 +9,7 @@ from audio_sync import run, normalize_segment, mix_timeline, duration
 from voices import VOICES
 from quality import validate_output
 from model_manager import installed
+from subtitles import export_srt
 import hashlib
 import json
 
@@ -72,7 +73,7 @@ async def speak(text, wav_path, voice_key="male"):
     mp3.unlink(missing_ok=True)
     return str(target)
 
-def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, scale=.15):
+def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, scale=.15, subtitles=None):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.stem + ".partial.mp4")
@@ -82,6 +83,7 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
         if not 0 <= opacity <= 1:
             raise ValueError("Opacity must be between 0 and 1")
         args += ["-i", str(watermark)]
+        if subtitles: args += ["-i",str(subtitles)]
         if not (0 <= x <= 1 and 0 <= y <= 1 and .01 <= scale <= 1): raise ValueError("Invalid watermark geometry")
         streams=probe(video)["streams"]
         width=next(s["width"] for s in streams if s["codec_type"]=="video")
@@ -89,8 +91,10 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
         graph = f"[2:v]scale={pixels}:-1,format=rgba,colorchannelmixer=aa={opacity}[wm];[0:v][wm]overlay=(W-w)*{x}:(H-h)*{y}[v]"
         args += ["-filter_complex", graph, "-map", "[v]", "-map", "1:a", "-c:v", "libx264", "-crf", "20", "-preset", "medium"]
     else:
+        if subtitles: args += ["-i",str(subtitles)]
         args += ["-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-crf", "20", "-preset", "medium", "-pix_fmt", "yuv420p"]
-    args += ["-c:a", "aac", "-b:a", "192k", "-af", "apad", "-shortest", "-movflags", "+faststart", str(temporary)]
+    if subtitles: args += ["-map",f"{3 if watermark else 2}:s:0","-c:s","mov_text","-metadata:s:s:0","language=khm","-disposition:s:0","default"]
+    args += ["-c:a", "aac", "-b:a", "192k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
     try:
         run(args)
         report = validate_output(video, temporary, probe)
@@ -174,8 +178,12 @@ async def process_job(job, segments, report, save_segments=None):
         clips.append((synced, s["start"]))
     report("mixing", 0.83)
     mixed = folder / "mixed.wav"
-    await asyncio.to_thread(mix_timeline, bg, clips, mixed, float(job.get("bg_volume", 0.55)))
+    await asyncio.to_thread(mix_timeline, bg, clips, mixed, float(job.get("bg_volume", 0.55)), bool(job.get("ducking")))
     report("rendering", 0.92)
-    final = await asyncio.to_thread(render, job["source_path"], mixed, job["output_path"], job.get("watermark"), job.get("wm_opacity",1), job.get("wm_x",.95), job.get("wm_y",.05), job.get("wm_scale",.15))
+    subtitle_file=None
+    if job.get("subtitle_mode","khmer")=="khmer" and segments:
+        subtitle_file=folder/"khmer.srt"
+        subtitle_file.write_text(export_srt(segments),encoding="utf-8")
+    final = await asyncio.to_thread(render, job["source_path"], mixed, job["output_path"], job.get("watermark"), job.get("wm_opacity",1), job.get("wm_x",.95), job.get("wm_y",.05), job.get("wm_scale",.15), subtitle_file)
     # Completion is committed by the scheduler after atomic publication.
     return {"output": final}

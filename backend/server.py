@@ -164,6 +164,8 @@ def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: st
     auth(authorization)
     with connection() as db:
         if job_id in active: raise HTTPException(409,"Cannot edit running episode")
+        job=db.execute("SELECT status FROM jobs WHERE id=?",(job_id,)).fetchone()
+        if not job or job["status"]=="completed": raise HTTPException(409,"Episode is missing or completed")
         for item in changes:
             fields = item.model_dump(exclude_none=True, exclude={"id"})
             if not fields: continue
@@ -172,7 +174,10 @@ def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: st
             previous=db.execute("SELECT * FROM segments WHERE id=? AND job_id=?",(item.id,job_id)).fetchone()
             if previous is None: raise HTTPException(404,"Segment missing")
             if fields.get("end",previous["end"]) <= fields.get("start",previous["start"]): raise HTTPException(400,"Invalid timeline")
-            if any(k in fields for k in ("khmer","voice","start","end")) and "approved" not in fields: fields["approved"]=0
+            if any(k in fields for k in ("khmer","voice","speaker","start","end")) and "approved" not in fields: fields["approved"]=0
+            if "speaker" in fields and "voice" not in fields:
+                cast=db.execute("SELECT c.voice FROM cast c JOIN jobs j ON j.project_id=c.project_id WHERE j.id=? AND c.speaker=?",(job_id,fields["speaker"])).fetchone()
+                if cast: fields["voice"]=cast["voice"]
             sql = ", ".join(f"{key}=?" for key in fields)
             db.execute(f"UPDATE segments SET {sql} WHERE id=? AND job_id=?", (*fields.values(), item.id, job_id))
     return {"updated": len(changes)}
@@ -187,6 +192,8 @@ async def execute(jid):
         def persist_segments(rows):
             with connection() as db:
                 for s in rows:
+                    memory=db.execute("SELECT khmer FROM translation_memory WHERE project_id=? AND chinese=?",(job["project_id"],s["chinese"])).fetchone()
+                    if memory: s["khmer"]=memory["khmer"]
                     db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer) VALUES (?,?,?,?,?,?)", (str(uuid.uuid4()),jid,s["start"],s["end"],s["chinese"],s["khmer"]))
                 return [dict(x) for x in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start",(jid,))]
         def report(stage,progress):
@@ -282,6 +289,8 @@ class RenderSettings(BaseModel):
     wm_y: float = Field(default=.05,ge=0,le=1)
     wm_scale: float = Field(default=.15,ge=.01,le=1)
     wm_opacity: float = Field(default=1,ge=0,le=1)
+    subtitle_mode: str = "khmer"
+    ducking: bool=False
 
 @app.patch("/jobs/{job_id}/settings")
 def set_settings(job_id: str, settings: RenderSettings, authorization: str | None=Header(None)):
@@ -290,6 +299,7 @@ def set_settings(job_id: str, settings: RenderSettings, authorization: str | Non
     if settings.watermark:
         p=Path(settings.watermark)
         if not p.is_file() or p.suffix.lower() not in {".png",".jpg",".jpeg",".webp"}: raise HTTPException(400,"Invalid logo")
+    if settings.subtitle_mode not in {"khmer","none"}: raise HTTPException(400,"Invalid subtitle mode")
     fields=settings.model_dump()
     with connection() as db:
         cursor=db.execute("UPDATE jobs SET "+", ".join(f"{k}=?" for k in fields)+" WHERE id=?",(*fields.values(),job_id))
@@ -305,6 +315,9 @@ def approve_job(job_id: str, authorization: str | None=Header(None)):
         if not job or job["status"] not in ("awaiting_review","failed","ready"): raise HTTPException(409,"Episode is not awaiting review")
         rows=db.execute("SELECT * FROM segments WHERE job_id=?",(job_id,)).fetchall()
         if not rows or any(not r["khmer"].strip() for r in rows): raise HTTPException(400,"Missing translated dialogue")
+        project_id=db.execute("SELECT project_id FROM jobs WHERE id=?",(job_id,)).fetchone()[0]
+        for row in rows:
+            if row["chinese"].strip(): db.execute("INSERT INTO translation_memory VALUES (?,?,?) ON CONFLICT(project_id,chinese) DO UPDATE SET khmer=excluded.khmer",(project_id,row["chinese"],row["khmer"]))
         db.execute("UPDATE segments SET approved=1 WHERE job_id=?",(job_id,))
         db.execute("UPDATE jobs SET status='ready',stage='ready' WHERE id=?",(job_id,))
     return {"status":"ready"}
@@ -319,6 +332,34 @@ async def cancel_job(job_id: str, authorization: str | None=Header(None)):
         cursor=db.execute("UPDATE jobs SET status='cancelled',stage='cancelled' WHERE id=? AND status!='completed'",(job_id,))
         if not cursor.rowcount: raise HTTPException(409,"Cannot cancel episode")
     return {"status":"cancelled"}
+
+class CastEntry(BaseModel):
+    speaker: str=Field(min_length=1,max_length=100)
+    voice: str
+
+@app.get("/projects/{project_id}/cast")
+def get_cast(project_id: str, authorization: str|None=Header(None)):
+    auth(authorization)
+    with connection() as db:
+        return [dict(r) for r in db.execute("SELECT speaker,voice FROM cast WHERE project_id=? ORDER BY speaker",(project_id,))]
+
+@app.put("/projects/{project_id}/cast")
+def set_cast(project_id: str, entry: CastEntry, authorization: str|None=Header(None)):
+    auth(authorization)
+    if entry.voice not in VOICES: raise HTTPException(400,"Unknown voice")
+    with connection() as db:
+        if not db.execute("SELECT 1 FROM projects WHERE id=?",(project_id,)).fetchone(): raise HTTPException(404,"Project missing")
+        db.execute("INSERT INTO cast VALUES (?,?,?) ON CONFLICT(project_id,speaker) DO UPDATE SET voice=excluded.voice",(project_id,entry.speaker,entry.voice))
+        # Apply only to unapproved segments of inactive jobs; never replace locked approvals.
+        db.execute("""UPDATE segments SET voice=? WHERE speaker=? AND approved=0 AND job_id IN
+            (SELECT id FROM jobs WHERE project_id=? AND status NOT IN ('running','completed'))""",(entry.voice,entry.speaker,project_id))
+    return entry.model_dump()
+
+@app.get("/projects/{project_id}/translation-memory")
+def get_memory(project_id: str, authorization: str|None=Header(None)):
+    auth(authorization)
+    with connection() as db:
+        return [dict(r) for r in db.execute("SELECT chinese,khmer FROM translation_memory WHERE project_id=?",(project_id,))]
 
 class SrtImport(BaseModel):
     text: str = Field(max_length=2_000_000)
