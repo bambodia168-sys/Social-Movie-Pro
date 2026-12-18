@@ -21,6 +21,9 @@ def chinese_number(text):
         else: return None
     return value + digit
 
+def natural_key(name):
+    return tuple((0,int(part)) if part.isdecimal() else (1,part.casefold()) for part in re.split(r"(\d+)",name))
+
 def episode_number(name):
     for pattern in PATTERNS:
         match = pattern.search(name)
@@ -29,6 +32,8 @@ def episode_number(name):
             if "០" <= text[0] <= "៩":
                 return int("".join(str(KH.get(c, c)) for c in text))
             return chinese_number(text)
+    stem=Path(name).stem
+    if stem.isdecimal(): return int(stem)
     return None
 
 def scan(folder):
@@ -37,5 +42,5 @@ def scan(folder):
     supported = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
     paths = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in supported]
     if len(paths) > 2000: raise ValueError("Import a maximum of 2000 videos at once")
-    paths.sort(key=lambda p: (episode_number(p.stem) is None, episode_number(p.stem) or 0, p.name.casefold()))
+    paths.sort(key=lambda p: (episode_number(p.stem) is None, episode_number(p.stem) or 0, natural_key(p.name),natural_key(str(p.relative_to(root)))))
     return [{"path": str(p), "episode": episode_number(p.stem), "name": p.name} for p in paths]

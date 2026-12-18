@@ -11,14 +11,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from database import init, connection
-from episode_detector import scan, episode_number
+from episode_detector import scan, episode_number, natural_key
 from pipeline import probe, process_job, VOICES, speak
 from config import PROJECTS, ROOT
 from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.2.1")
+app = FastAPI(title="Social Movie Pro", version="0.2.2")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -64,7 +64,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.2.1"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.2.2"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str):
@@ -154,11 +154,13 @@ def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
             {"path":str(Path(v).resolve()),"name":Path(v).name,"episode":episode_number(Path(v).stem)} for v in req.files
         ]
     except ValueError as exc: raise HTTPException(400,str(exc))
-    if not items: raise HTTPException(400, "No supported video files found")
+    if not items: raise HTTPException(400, "No supported video files found. Choose a folder containing MP4, MOV, MKV, AVI, WEBM or M4V files.")
+    items.sort(key=lambda item:(item["episode"] is None,item["episode"] or 0,natural_key(item["name"]),natural_key(item["path"])))
     pid = str(uuid.uuid4())
     target = Path(req.output_folder).expanduser().resolve() if req.output_folder else PROJECTS / pid
     target = target / ("SMP_" + pid[:8])
-    target.mkdir(parents=True, exist_ok=False)
+    try: target.mkdir(parents=True, exist_ok=False)
+    except OSError as exc: raise HTTPException(400,"Cannot create output folder: "+str(exc))
     warnings=[]
     seen=set()
     valid=[]
@@ -180,20 +182,22 @@ def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
         ep=item["episode"]
         if ep is not None: counts[ep]=counts.get(ep,0)+1
     warnings += [f"Duplicate episode {ep}" for ep,n in counts.items() if n>1]
+    job_ids=[]
     with connection() as db:
         db.execute("INSERT INTO projects (id,name,source_dir,output_dir) VALUES (?,?,?,?)", (pid, req.name, str(Path(req.folder).resolve()) if req.folder else "", str(target)))
         for i,item in enumerate(valid):
             jid = str(uuid.uuid4())
+            job_ids.append(jid)
             destination = target / f"{i+1:04d}_{Path(item['name']).stem}_KH.mp4"
             db.execute("INSERT INTO jobs (id,project_id,episode,source_path,output_path,mode,consent) VALUES (?,?,?,?,?,?,?)", (jid,pid,item["episode"],item["path"],str(destination),req.mode,int(req.consent)))
-    return {"project_id":pid,"count":len(valid),"episodes":valid,"warnings":warnings}
+    return {"project_id":pid,"count":len(valid),"episodes":valid,"warnings":warnings,"job_ids":job_ids,"output_dir":str(target)}
 
 @app.get("/batch/jobs")
 def jobs(project_id: str | None = None, authorization: str | None = Header(None)):
     auth(authorization)
     with connection() as db:
         if project_id:
-            rows = db.execute("SELECT * FROM jobs WHERE project_id=? ORDER BY episode, created_at", (project_id,))
+            rows = db.execute("SELECT * FROM jobs WHERE project_id=? ORDER BY episode IS NULL, episode, output_path, created_at", (project_id,))
         else:
             rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 2000")
         return [dict(row) for row in rows]
@@ -277,7 +281,7 @@ async def queue_loop(project_id=None):
                 row = db.execute(
                     """SELECT j.id FROM jobs j
                        WHERE j.status IN ('pending','interrupted','ready') AND (? IS NULL OR project_id=?)
-                       ORDER BY j.created_at, j.episode LIMIT 1""", (project_id,project_id)
+                       ORDER BY j.created_at, j.project_id, j.episode IS NULL, j.episode, j.output_path LIMIT 1""", (project_id,project_id)
                 ).fetchone()
             if row is None:
                 break

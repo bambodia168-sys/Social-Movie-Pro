@@ -1,4 +1,5 @@
 export const kh = {
+'Import video':'នាំចូលវីដេអូ','Output folder':'ថតឯកសារនាំចេញ','Change output folder':'ប្ដូរថតឯកសារនាំចេញ','Default project folder':'ថតគម្រោងលំនាំដើម','Use default':'ប្រើលំនាំដើម','Importing videos…':'កំពុងនាំចូលវីដេអូ…','Imported':'បាននាំចូល',
 'Dubbing Studio':'ស្ទូឌីយោបញ្ចូលសំឡេង','Batch Queue':'ជួររង់ចាំ','Model Manager':'គ្រប់គ្រងម៉ូដែល','AI Model Manager':'គ្រប់គ្រងម៉ូដែល AI',
 'Processing mode':'របៀបដំណើរការ','Translate then review':'បកប្រែ រួចពិនិត្យ','Automatic (default voice)':'ស្វ័យប្រវត្តិ (សំឡេងលំនាំដើម)',
 'Video':'វីដេអូ','Import folder':'នាំចូលថតឯកសារ','Batch Studio':'ស្ទូឌីយោជាក្រុម','Start queue':'ចាប់ផ្តើមជួរ','Pause after episode':'ផ្អាកក្រោយភាគនេះ','Resume':'បន្ត','Retry failed episodes':'សាកល្បងភាគដែលបរាជ័យម្តងទៀត','Episodes':'ភាគ','Completed':'បានបញ្ចប់','Review':'ពិនិត្យ','Failed':'បរាជ័យ',
