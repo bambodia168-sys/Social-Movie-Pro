@@ -21,7 +21,10 @@ def normalize_segment(source, output, slot_seconds, max_speed=1.30):
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     filters = [f"atempo={max(1.0, speed):.6f}"] if speed > 1 else []
     filters.extend(["aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"])
-    run([FFMPEG, "-y", "-i", source, "-af", ",".join(filters), "-t", str(slot_seconds), "-acodec", "pcm_s16le", output])
+    run([FFMPEG, "-y", "-i", source, "-af", ",".join(filters), "-acodec", "pcm_s16le", output])
+    if duration(output) > slot_seconds + .02:
+        Path(output).unlink(missing_ok=True)
+        raise ValueError("Aligned speech still exceeds its slot; manual review required")
     return output
 
 def mix_timeline(background, clips, output, bg_volume=0.55):

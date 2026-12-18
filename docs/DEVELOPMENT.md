@@ -32,3 +32,9 @@ npm run build:ui
 Compile the Python backend with `bash scripts/build-backend.sh` (macOS) or `./scripts/build-backend.ps1` (Windows PowerShell), then run `npm run build:mac` or `npm run build:win`.
 
 The distribution pipeline still requires compatible FFmpeg/FFprobe binaries placed in platform-specific `bin` directories, app icons, signing/notarization setup, and clean-machine validation. Never assume installers are production-ready from compilation alone.
+
+## Local smoke tests (without downloading AI weights)
+```bash
+SMP_LOCAL_TOKEN=test SMP_HOME=$(mktemp -d) PYTHONPATH=backend python -m unittest discover -s backend/tests -p test_workflow.py -v
+```
+Requires FastAPI and FFmpeg. The 50-job test uses a mocked AI pipeline; the media test uses generated video and audio and real FFmpeg. This does not exercise real model inference. 

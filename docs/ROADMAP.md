@@ -1,23 +1,23 @@
-# Development roadmap (2026-12-18)
+# Development status — Alpha
 
-## Implemented in initial source
-- Electron security boundary and local Python sidecar lifecycle
-- React dubbing studio shell and episode batch table
-- Folder scanning and episode-number parsing
-- Persistent SQLite jobs and subtitle edits
-- Demucs / Faster-Whisper / NLLB / Edge TTS adapter flow
-- Audio timing checks and FFmpeg output
-- PyInstaller spec and baseline CI workflows
+## Implemented in source
+- Desktop shell and localhost API, authenticated requests, SQLite migration.
+- Single-video and folder import; FFprobe stream validation and isolated unique outputs.
+- Sequential automatic or translate-and-review queue; approval, retry, pause after episode, cooperative cancellation at stage boundaries.
+- Sixteen Khmer voice variation presets, preview, content-keyed audio cache.
+- SRT import/export and editable Khmer dialogue; audio timing validation.
+- Watermark and background controls, MP4 render with output stream and duration validation.
+- Explicit model-download manager with per-model state and cache; model revisions recorded.
+- Test workflow: local synthetic video export and simulated 50-job queue.
 
-## Not yet implemented or verified
-- Continuous 20–50 episode batch worker with pause/resume/cancel
-- Accurate speaker diarization and shared cast database
-- All 16 voice presets and full voice preview
-- Functional single-file preview and watermark controls
-- Automatic timing rewrite when speech exceeds slot
-- First-run model manager UI and download progress
-- Bilingual localization and locally bundled Khmer fonts
-- Full audio timeline, audio ducking, subtitle mux/burn and QC reports
-- macOS code signing, Windows signing, universal installer verification
-- End-to-end real media testing on Windows and macOS
-- Commercial deployment licensing review
+## Still required before production
+- Test real Chinese media through Demucs, Whisper, NLLB and Edge TTS.
+- Commercial model/voice licensing, offline Khmer TTS, privacy and security review.
+- Actual speaker diarization, editable cross-episode cast mapping and translation memory.
+- Reliable fine-grained cancellation of native AI subprocesses, full checkpoint transaction and model-integrity verification, real download byte progress.
+- Batch settings templates, automatic voice assignment, disk/GPU resource scheduling.
+- Fully bilingual UI and locally bundled Khmer font, subtitle burn-in and soft mux, waveform and audio ducking.
+- Working FFmpeg platform binary acquisition and packaging, installer code signing, notarization and clean-machine tests.
+- End-to-end desktop and large-batch stress tests; no verified native installers yet.
+
+The automatic mode currently uses the default male voice unless dialogue rows are manually assigned. Edge TTS is online; NLLB is noncommercial. Do not infer successful real AI dubbing from a simulated queue test.

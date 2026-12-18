@@ -3,7 +3,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const http = require('node:http');
+const { execFile } = require('node:child_process');
 let window;
 let backend;
 const token = crypto.randomBytes(32).toString('hex');
@@ -17,20 +17,30 @@ function startBackend() {
   if (app.isPackaged) {
     const bin = enginePath();
     if (!fs.existsSync(bin)) throw new Error('Python backend binary missing: ' + bin);
-    backend = spawn(bin, [], { env, stdio: 'pipe', windowsHide: true });
+    const platform = process.platform === 'win32' ? 'win' : 'mac';
+    const arch = process.arch;
+    const ffdir = path.join(process.resourcesPath,'bin',platform,arch);
+    const ff = name => path.join(ffdir, name+(platform==='win'?'.exe':''));
+    env.SMP_FFMPEG=ff('ffmpeg'); env.SMP_FFPROBE=ff('ffprobe');
+    env.PATH=ffdir+path.delimiter+(env.PATH||'');
+    backend = spawn(bin, [], { env, stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' });
   } else {
     const python = process.env.SMP_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
     backend = spawn(python, ['-m', 'uvicorn', 'server:app', '--host', '127.0.0.1', '--port', String(PORT)], {
       env: { ...env, PYTHONPATH: path.join(__dirname, '..', 'backend') },
-      cwd: path.join(__dirname, '..', 'backend'), stdio: 'pipe', windowsHide: true,
+      cwd: path.join(__dirname, '..', 'backend'), stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32',
     });
   }
+  backend.stdout.on('data', () => {});
   backend.stderr.on('data', data => console.error('[backend]', data.toString()));
   backend.on('error', error => console.error('Backend failed:', error));
 }
 function windowCreate() {
   window = new BrowserWindow({ width: 1480, height: 940, minWidth: 1000, minHeight: 650,
     backgroundColor: '#0b1120', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+  if(app.isPackaged) window.webContents.session.webRequest.onHeadersReceived((details,callback)=>{
+    if(details.resourceType==='mainFrame')callback({responseHeaders:{...details.responseHeaders,'Content-Security-Policy':["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' http://127.0.0.1:8765 data:; connect-src 'self' http://127.0.0.1:8765 ws://127.0.0.1:5173; font-src 'self'; object-src 'none'; base-uri 'none'"]}}); else callback({responseHeaders:details.responseHeaders});
+  });
   window.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   window.webContents.on('will-navigate', event => event.preventDefault());
   if (app.isPackaged) window.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
@@ -51,8 +61,29 @@ app.whenReady().then(() => {
     const result = await dialog.showOpenDialog(window, { properties: ['openDirectory','createDirectory'] });
     return result.canceled ? null : result.filePaths[0];
   });
+  ipcMain.handle('select-logo', async () => {
+    const result=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'Logo',extensions:['png','jpg','jpeg','webp']}]});
+    return result.canceled?null:result.filePaths[0];
+  });
+  ipcMain.handle('read-srt', async () => {
+    const result=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'Subtitles',extensions:['srt']}]});
+    if(result.canceled)return null;
+    const stat=fs.statSync(result.filePaths[0]); if(stat.size>2000000)throw Error('SRT exceeds 2 MB');
+    return fs.readFileSync(result.filePaths[0],'utf8');
+  });
+  ipcMain.handle('save-srt', async (_,text) => {
+    if(typeof text!=='string'||text.length>2000000)throw Error('Invalid subtitle data');
+    const result=await dialog.showSaveDialog(window,{defaultPath:'dialogue_kh.srt',filters:[{name:'Subtitles',extensions:['srt']}]});
+    if(!result.canceled)fs.writeFileSync(result.filePath,text,'utf8');
+    return !result.canceled;
+  });
   windowCreate();
 });
-app.on('before-quit', () => { if (backend && !backend.killed) backend.kill(); });
+app.on('before-quit', () => {
+  if (backend && !backend.killed) {
+    if (process.platform==='win32'&&backend.pid) execFile('taskkill',['/pid',String(backend.pid),'/T','/F'],()=>{});
+    else if(backend.pid){ try{process.kill(-backend.pid,'SIGTERM')}catch{backend.kill()} }
+  }
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) windowCreate(); });

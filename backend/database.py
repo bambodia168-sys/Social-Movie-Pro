@@ -42,4 +42,9 @@ def connection():
 def init():
     with connection() as db:
         db.executescript(SCHEMA)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+        for key, definition in {"mode": "TEXT NOT NULL DEFAULT 'review'", "bg_volume": "REAL NOT NULL DEFAULT 0.55", "watermark": "TEXT", "wm_x": "REAL NOT NULL DEFAULT 0.95", "wm_y": "REAL NOT NULL DEFAULT 0.05", "wm_scale": "REAL NOT NULL DEFAULT 0.15", "wm_opacity": "REAL NOT NULL DEFAULT 1", "consent": "INTEGER NOT NULL DEFAULT 0"}.items():
+            if key not in columns:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {key} {definition}")
+        db.execute("CREATE TABLE IF NOT EXISTS cast (project_id TEXT NOT NULL, speaker TEXT NOT NULL, voice TEXT NOT NULL, PRIMARY KEY(project_id,speaker))")
         db.execute("UPDATE jobs SET status='interrupted', stage='interrupted' WHERE status='running'")

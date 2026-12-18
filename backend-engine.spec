@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules, collect_data_files
-hidden = ['server', 'pipeline', 'audio_sync', 'database', 'config', 'episode_detector']
+hidden = ['server', 'pipeline', 'audio_sync', 'database', 'config', 'episode_detector', 'voices', 'subtitles', 'quality', 'model_manager']
 for module in ['uvicorn', 'fastapi', 'edge_tts', 'faster_whisper', 'transformers', 'demucs', 'torch']:
     hidden += collect_submodules(module)
 datas = []

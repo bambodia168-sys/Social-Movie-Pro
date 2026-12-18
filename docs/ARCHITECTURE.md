@@ -21,3 +21,7 @@ The queue does not yet automatically advance between episodes. No global worker 
 ## Trust boundaries
 
 Renderer is unprivileged, preload only exposes named IPC actions, and the sidecar requires `SMP_LOCAL_TOKEN` for project endpoints. The local WebSocket uses query-token authentication. Do not expose port 8765 beyond loopback.
+
+## Subsequent alpha update
+
+The queue now advances sequentially over pending, interrupted and approved jobs. Automatic mode proceeds through rendering with default voices; review mode saves segments and waits for approval. Pause completes the current episode; cancellation is cooperative at stage boundaries. Existing source files are not modified; imports receive isolated output directories and unique filenames. Speech caches are keyed by text and preset, while separation cache checks the source size and modification timestamp. Model manager reports status, not percentage. The old gaps list above reflects the first commit; consult ROADMAP.md for current limits.
