@@ -18,6 +18,8 @@ if not TOKEN:
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "app://."], allow_methods=["*"], allow_headers=["*"])
 active = set()
 subscribers = set()
+queue_state = {"paused": False, "worker": None}
+
 
 class ImportRequest(BaseModel):
     name: str = Field(min_length=1, max_length=150)
@@ -127,6 +129,53 @@ async def execute(jid):
         with connection() as db: db.execute("UPDATE jobs SET status='failed', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (str(exc)[:1500], jid))
     finally:
         active.discard(jid)
+
+
+@app.get("/batch/status")
+def batch_status(authorization: str | None = Header(None)):
+    auth(authorization)
+    running = queue_state["worker"] is not None and not queue_state["worker"].done()
+    return {"running": running, "paused": queue_state["paused"], "active_jobs": list(active)}
+
+async def queue_loop():
+    try:
+        while not queue_state["paused"]:
+            with connection() as db:
+                row = db.execute(
+                    """SELECT j.id FROM jobs j
+                       WHERE j.status IN ('pending','interrupted')
+                       ORDER BY j.created_at, j.episode LIMIT 1"""
+                ).fetchone()
+            if row is None:
+                break
+            job_id = row["id"]
+            with connection() as db:
+                db.execute("UPDATE jobs SET status='running', error=NULL WHERE id=?", (job_id,))
+            active.add(job_id)
+            await execute(job_id)
+    finally:
+        queue_state["worker"] = None
+
+@app.post("/batch/start")
+async def start_queue(authorization: str | None = Header(None)):
+    auth(authorization)
+    if active:
+        raise HTTPException(409, "An episode is already processing")
+    if queue_state["worker"] is not None and not queue_state["worker"].done():
+        raise HTTPException(409, "Batch queue already running")
+    queue_state["paused"] = False
+    queue_state["worker"] = asyncio.create_task(queue_loop())
+    return {"status": "started"}
+
+@app.post("/batch/pause")
+def pause_queue(authorization: str | None = Header(None)):
+    auth(authorization)
+    queue_state["paused"] = True
+    return {"status": "pausing_after_current_episode"}
+
+@app.post("/batch/resume")
+async def resume_queue(authorization: str | None = Header(None)):
+    return await start_queue(authorization)
 
 @app.post("/batch/start/{job_id}")
 async def start_job(job_id: str, authorization: str | None = Header(None)):
