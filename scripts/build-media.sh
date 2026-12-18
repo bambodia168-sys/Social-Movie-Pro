@@ -16,7 +16,12 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export GNUPGHOME="$work/gnupg"
-mkdir -m 700 "$GNUPGHOME"
+if [[ "$platform" == win ]]; then
+  # MSYS2's emulated Unix mode changes may fail on NTFS.
+  mkdir "$GNUPGHOME"
+else
+  mkdir -m 700 "$GNUPGHOME"
+fi
 cd "$work"
 archive="ffmpeg-$version.tar.xz"
 for file in "$archive" "$archive.asc"; do
