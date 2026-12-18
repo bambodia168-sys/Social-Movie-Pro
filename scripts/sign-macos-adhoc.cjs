@@ -24,7 +24,12 @@ module.exports = async function(context) {
   const sign=entry=>run('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',entry]);
   let count=0;
   function visit(dir) {
-    for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+    // A framework executable can itself represent the complete framework to
+    // codesign. Sign its subdirectories (Helpers/Libraries) before that file.
+    // Intel Electron binaries do not necessarily have an existing signature.
+    const entries=fs.readdirSync(dir,{withFileTypes:true});
+    entries.sort((a,b)=>Number(b.isDirectory())-Number(a.isDirectory()));
+    for (const entry of entries) {
       const file=path.join(dir,entry.name);
       if(entry.isSymbolicLink())continue;
       if(entry.isDirectory()){
