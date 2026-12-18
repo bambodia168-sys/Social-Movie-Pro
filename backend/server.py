@@ -11,12 +11,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from database import init, connection
-from episode_detector import scan, episode_number
+from episode_detector import scan, episode_number, natural_key
 from pipeline import probe, process_job, VOICES, speak
 from config import PROJECTS, ROOT
-from model_manager import CATALOG, list_models, install, state as model_state
+from audio_sync import waveform
+from typing import Literal
+from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.1.0")
+app = FastAPI(title="Social Movie Pro", version="0.2.2")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -62,7 +64,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.1.0"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.2.2"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str):
@@ -74,6 +76,39 @@ def media_preview(job_id: str, token: str):
     if not path.is_file(): raise HTTPException(404, "Source video missing")
     return FileResponse(path, media_type=mimetypes.guess_type(path)[0] or "application/octet-stream", headers={"Cache-Control":"no-store"})
 
+@app.get("/jobs/{job_id}/waveform")
+def job_waveform(job_id: str, authorization: str | None=Header(None)):
+    auth(authorization)
+    with connection() as db:
+        row=db.execute("SELECT source_path FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if not row: raise HTTPException(404,"Episode not found")
+    try: return waveform(row["source_path"])
+    except (ValueError,OSError): raise HTTPException(422,"Could not decode source audio")
+
+class LogoPreview(BaseModel):
+    path: str
+
+@app.post("/jobs/{job_id}/logo-preview")
+def logo_preview(job_id: str, payload: LogoPreview, authorization: str | None=Header(None)):
+    auth(authorization)
+    import base64
+    with connection() as db:
+        if not db.execute("SELECT 1 FROM jobs WHERE id=?",(job_id,)).fetchone(): raise HTTPException(404,"Episode not found")
+    path=Path(payload.path)
+    formats={".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp":"image/webp"}
+    if path.suffix.lower() not in formats or not path.is_file() or path.stat().st_size>8*1024*1024: raise HTTPException(400,"Logo must be a PNG, JPEG or WebP image under 8 MB")
+    content=path.read_bytes()
+    return {"image":"data:"+formats[path.suffix.lower()]+";base64,"+base64.b64encode(content).decode("ascii")}
+
+@app.get("/system")
+def system_info(authorization: str | None=Header(None)):
+    auth(authorization)
+    import platform, shutil
+    from pipeline import stage_devices
+    return {"platform":platform.system(),"architecture":platform.machine(),
+            "cpu_threads":os.cpu_count(),"free_disk_bytes":shutil.disk_usage(ROOT).free,
+            "stage_devices":dict(stage_devices)}
+
 @app.get("/models")
 def models(authorization: str | None=Header(None)):
     auth(authorization)
@@ -83,10 +118,20 @@ def models(authorization: str | None=Header(None)):
 async def download_model(key: str, consent: bool=False, authorization: str | None=Header(None)):
     auth(authorization)
     if not consent or key not in CATALOG: raise HTTPException(400,"Valid model and explicit consent required")
-    if active or queue_state["worker"] is not None or any(v.get("status")=="downloading" for v in model_state.values()): raise HTTPException(409,"Wait for the current AI operation")
-    model_state[key]={"status":"downloading"}
-    asyncio.create_task(install(key))
-    return {"status":"downloading"}
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for the current AI operation")
+    reserve([key])
+    asyncio.create_task(install_many([key]))
+    return {"status":"queued"}
+
+@app.post("/models/download-all")
+async def download_all(consent: bool=False, authorization: str | None=Header(None)):
+    auth(authorization)
+    if not consent: raise HTTPException(400,"Explicit consent required")
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for the current AI operation")
+    keys=[k for k in CATALOG if not installed(k)]
+    reserve(keys)
+    asyncio.create_task(install_many(keys))
+    return {"queued":keys}
 
 @app.get("/voices")
 def voices(authorization: str | None = Header(None)):
@@ -109,11 +154,13 @@ def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
             {"path":str(Path(v).resolve()),"name":Path(v).name,"episode":episode_number(Path(v).stem)} for v in req.files
         ]
     except ValueError as exc: raise HTTPException(400,str(exc))
-    if not items: raise HTTPException(400, "No supported video files found")
+    if not items: raise HTTPException(400, "No supported video files found. Choose a folder containing MP4, MOV, MKV, AVI, WEBM or M4V files.")
+    items.sort(key=lambda item:(item["episode"] is None,item["episode"] or 0,natural_key(item["name"]),natural_key(item["path"])))
     pid = str(uuid.uuid4())
     target = Path(req.output_folder).expanduser().resolve() if req.output_folder else PROJECTS / pid
     target = target / ("SMP_" + pid[:8])
-    target.mkdir(parents=True, exist_ok=False)
+    try: target.mkdir(parents=True, exist_ok=False)
+    except OSError as exc: raise HTTPException(400,"Cannot create output folder: "+str(exc))
     warnings=[]
     seen=set()
     valid=[]
@@ -135,20 +182,22 @@ def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
         ep=item["episode"]
         if ep is not None: counts[ep]=counts.get(ep,0)+1
     warnings += [f"Duplicate episode {ep}" for ep,n in counts.items() if n>1]
+    job_ids=[]
     with connection() as db:
         db.execute("INSERT INTO projects (id,name,source_dir,output_dir) VALUES (?,?,?,?)", (pid, req.name, str(Path(req.folder).resolve()) if req.folder else "", str(target)))
         for i,item in enumerate(valid):
             jid = str(uuid.uuid4())
+            job_ids.append(jid)
             destination = target / f"{i+1:04d}_{Path(item['name']).stem}_KH.mp4"
             db.execute("INSERT INTO jobs (id,project_id,episode,source_path,output_path,mode,consent) VALUES (?,?,?,?,?,?,?)", (jid,pid,item["episode"],item["path"],str(destination),req.mode,int(req.consent)))
-    return {"project_id":pid,"count":len(valid),"episodes":valid,"warnings":warnings}
+    return {"project_id":pid,"count":len(valid),"episodes":valid,"warnings":warnings,"job_ids":job_ids,"output_dir":str(target)}
 
 @app.get("/batch/jobs")
 def jobs(project_id: str | None = None, authorization: str | None = Header(None)):
     auth(authorization)
     with connection() as db:
         if project_id:
-            rows = db.execute("SELECT * FROM jobs WHERE project_id=? ORDER BY episode, created_at", (project_id,))
+            rows = db.execute("SELECT * FROM jobs WHERE project_id=? ORDER BY episode IS NULL, episode, output_path, created_at", (project_id,))
         else:
             rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 2000")
         return [dict(row) for row in rows]
@@ -194,7 +243,7 @@ async def execute(jid):
                 for s in rows:
                     memory=db.execute("SELECT khmer FROM translation_memory WHERE project_id=? AND chinese=?",(job["project_id"],s["chinese"])).fetchone()
                     if memory: s["khmer"]=memory["khmer"]
-                    db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer) VALUES (?,?,?,?,?,?)", (str(uuid.uuid4()),jid,s["start"],s["end"],s["chinese"],s["khmer"]))
+                    db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer,speaker,voice) VALUES (?,?,?,?,?,?,?,?)", (str(uuid.uuid4()),jid,s["start"],s["end"],s["chinese"],s["khmer"],s.get("speaker","SPEAKER_001"),s.get("voice","male")))
                 return [dict(x) for x in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start",(jid,))]
         def report(stage,progress):
             if jid in cancel_requested: raise JobCancelled()
@@ -225,14 +274,14 @@ def batch_status(authorization: str | None = Header(None)):
     running = queue_state["worker"] is not None and not queue_state["worker"].done()
     return {"running": running, "paused": queue_state["paused"], "active_jobs": list(active)}
 
-async def queue_loop():
+async def queue_loop(project_id=None):
     try:
         while not queue_state["paused"]:
             with connection() as db:
                 row = db.execute(
                     """SELECT j.id FROM jobs j
-                       WHERE j.status IN ('pending','interrupted','ready')
-                       ORDER BY j.created_at, j.episode LIMIT 1"""
+                       WHERE j.status IN ('pending','interrupted','ready') AND (? IS NULL OR project_id=?)
+                       ORDER BY j.created_at, j.project_id, j.episode IS NULL, j.episode, j.output_path LIMIT 1""", (project_id,project_id)
                 ).fetchone()
             if row is None:
                 break
@@ -245,15 +294,24 @@ async def queue_loop():
         queue_state["worker"] = None
 
 @app.post("/batch/start")
-async def start_queue(authorization: str | None = Header(None)):
+async def start_queue(authorization: str | None = Header(None),project_id: str | None=None):
     auth(authorization)
-    if active or any(v.get("status")=="downloading" for v in model_state.values()):
+    if active or models_busy():
         raise HTTPException(409, "An AI operation is already processing")
     if queue_state["worker"] is not None and not queue_state["worker"].done():
         raise HTTPException(409, "Batch queue already running")
     queue_state["paused"] = False
-    queue_state["worker"] = asyncio.create_task(queue_loop())
+    queue_state["worker"] = asyncio.create_task(queue_loop(project_id))
     return {"status": "started"}
+
+@app.post("/batch/requeue-failed")
+async def requeue_failed(project_id: str | None=None, authorization: str | None=Header(None)):
+    auth(authorization)
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for active processing")
+    with connection() as db:
+        result=db.execute("UPDATE jobs SET status='pending',stage='pending',error=NULL WHERE status IN ('failed','interrupted') AND (? IS NULL OR project_id=?)",(project_id,project_id))
+        count=result.rowcount
+    return {"requeued":count}
 
 @app.post("/batch/pause")
 def pause_queue(authorization: str | None = Header(None)):
@@ -262,13 +320,13 @@ def pause_queue(authorization: str | None = Header(None)):
     return {"status": "pausing_after_current_episode"}
 
 @app.post("/batch/resume")
-async def resume_queue(authorization: str | None = Header(None)):
-    return await start_queue(authorization)
+async def resume_queue(authorization: str | None = Header(None),project_id: str | None=None):
+    return await start_queue(authorization,project_id)
 
 @app.post("/batch/start/{job_id}")
 async def start_job(job_id: str, authorization: str | None = Header(None)):
     auth(authorization)
-    if active or queue_state["worker"] is not None or any(v.get("status")=="downloading" for v in model_state.values()): raise HTTPException(409, "Another AI job is already active")
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409, "Another AI job is already active")
     with connection() as db:
         row = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row: raise HTTPException(404, "Job not found")
@@ -291,6 +349,8 @@ class RenderSettings(BaseModel):
     wm_opacity: float = Field(default=1,ge=0,le=1)
     subtitle_mode: str = "khmer"
     ducking: bool=False
+    export_quality: Literal["source","high","standard","compact"]="source"
+    audio_bitrate: Literal[128,192,256,320]=192
 
 @app.patch("/jobs/{job_id}/settings")
 def set_settings(job_id: str, settings: RenderSettings, authorization: str | None=Header(None)):
@@ -302,7 +362,7 @@ def set_settings(job_id: str, settings: RenderSettings, authorization: str | Non
     if settings.subtitle_mode not in {"khmer","none"}: raise HTTPException(400,"Invalid subtitle mode")
     fields=settings.model_dump()
     with connection() as db:
-        cursor=db.execute("UPDATE jobs SET "+", ".join(f"{k}=?" for k in fields)+" WHERE id=?",(*fields.values(),job_id))
+        cursor=db.execute("UPDATE jobs SET "+", ".join(f"{k}=?" for k in fields)+" WHERE id=? AND status NOT IN ('running','completed')",(*fields.values(),job_id))
         if not cursor.rowcount: raise HTTPException(404,"Episode not found")
     return fields
 

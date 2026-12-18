@@ -65,3 +65,29 @@ def mix_timeline(background, clips, output, bg_volume=0.55, ducking=False):
             labels += f"amix=inputs={len(layered)+1}:duration=first:normalize=0,alimiter=limit=0.95[m]"
         run([FFMPEG, "-y", *sources, "-filter_complex", labels, "-map", "[m]", "-ac", "2", output])
     return output
+
+def waveform(path, bins=320):
+    """Peak envelope from decoded source audio, at a bounded sample rate."""
+    import array
+    import sys
+    import math
+    seconds=duration(path)
+    count=max(1,min(640,int(bins)))
+    process=subprocess.Popen([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","2000","-f","s16le","pipe:1"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    peaks=[0]*count
+    index=0
+    span=max(1,math.ceil(seconds*2000/count))
+    try:
+        while chunk:=process.stdout.read(8192):
+            samples=array.array("h",chunk)
+            if sys.byteorder!="little": samples.byteswap()
+            for sample in samples:
+                bin_index=min(count-1,index//span)
+                peaks[bin_index]=max(peaks[bin_index],abs(sample))
+                index+=1
+        if process.wait()!=0: raise ValueError("Could not decode source audio")
+    finally:
+        if process.poll() is None: process.kill(); process.wait()
+        process.stdout.close()
+    peak=max(peaks) or 1
+    return {"duration":seconds,"peaks":[round(v/peak,3) for v in peaks]}

@@ -48,17 +48,17 @@ function windowCreate() {
 }
 app.whenReady().then(() => {
   startBackend();
-  ipcMain.handle('get-backend', () => ({ baseUrl: 'http://127.0.0.1:' + PORT, token }));
+  ipcMain.handle('get-backend', () => ({ baseUrl: 'http://127.0.0.1:' + PORT, token, defaultOutputFolder: path.join(app.getPath('videos'),'Social Movie Pro') }));
   ipcMain.handle('select-video', async () => {
-    const result = await dialog.showOpenDialog(window, { properties: ['openFile'], filters: [{ name: 'Videos', extensions: ['mp4','mov','mkv','avi','webm','m4v'] }] });
-    return result.canceled ? null : result.filePaths[0];
+    const result = await dialog.showOpenDialog(window, { title: 'Import video files', buttonLabel: 'Import video', properties: ['openFile','multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4','mov','mkv','avi','webm','m4v'] }] });
+    return result.canceled ? null : result.filePaths;
   });
   ipcMain.handle('select-folder', async () => {
-    const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] });
+    const result = await dialog.showOpenDialog(window, { title: 'Import source folder (select the folder containing episodes)', buttonLabel: 'Import folder', properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0];
   });
   ipcMain.handle('select-output', async () => {
-    const result = await dialog.showOpenDialog(window, { properties: ['openDirectory','createDirectory'] });
+    const result = await dialog.showOpenDialog(window, { title: 'Choose export destination (optional)', buttonLabel: 'Use output folder', defaultPath: app.getPath('videos'), properties: ['openDirectory','createDirectory'] });
     return result.canceled ? null : result.filePaths[0];
   });
   ipcMain.handle('select-logo', async () => {

@@ -11,3 +11,5 @@ for folder in (ROOT, MODELS, PROJECTS):
 
 os.environ.setdefault("TORCH_HOME", str(MODELS / "torch"))
 os.environ.setdefault("HF_HOME", str(MODELS / "hf"))
+# Keep Hugging Face transfers measurable and resumable in the existing HTTP cache.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")

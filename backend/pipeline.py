@@ -13,6 +13,8 @@ from subtitles import export_srt
 import hashlib
 import json
 
+stage_devices = {}
+
 def probe(path):
     import json
     return json.loads(run([FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]).stdout)
@@ -24,6 +26,8 @@ def extract(video, wav):
 
 def separate(audio, workdir, device="cpu"):
     """Demucs two-stem output; no claim of perfect source separation."""
+    import torch
+    torch.hub.set_dir(str(MODELS/"torch"))
     from demucs.separate import main
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -43,11 +47,23 @@ def translate(texts, model_name="facebook/nllb-200-distilled-600M"):
     model_name = installed("translation") or model_name
     tokenizer = AutoTokenizer.from_pretrained(model_name, src_lang="zho_Hans", cache_dir=str(MODELS))
     model = AutoModelForSeq2SeqLM.from_pretrained(model_name, cache_dir=str(MODELS))
+    device="cuda" if torch.cuda.is_available() else "mps" if getattr(torch.backends,"mps",None) and torch.backends.mps.is_available() else "cpu"
+    try:
+        model=model.to(device)
+    except (RuntimeError,NotImplementedError):
+        device="cpu"; model=model.to(device)
+    stage_devices["translation"]=device
     results = []
     for i in range(0, len(texts), 8):
         batch = tokenizer(texts[i:i+8], return_tensors="pt", padding=True, truncation=True, max_length=512)
-        with torch.inference_mode():
-            tokens = model.generate(**batch, forced_bos_token_id=tokenizer.convert_tokens_to_ids("khm_Khmr"), max_new_tokens=256)
+        def generate():
+            with torch.inference_mode():
+                return model.generate(**{k:v.to(device) for k,v in batch.items()}, forced_bos_token_id=tokenizer.convert_tokens_to_ids("khm_Khmr"), max_new_tokens=256).cpu()
+        try: tokens=generate()
+        except (RuntimeError,NotImplementedError):
+            if device=="cpu": raise
+            device="cpu"; model=model.to(device); stage_devices["translation"]=device
+            tokens=generate()
         results.extend(tokenizer.batch_decode(tokens, skip_special_tokens=True))
     return results
 
@@ -73,15 +89,15 @@ async def speak(text, wav_path, voice_key="male"):
     mp3.unlink(missing_ok=True)
     return str(target)
 
-def video_encoding_options(source_codec, watermark, encoders):
+def video_encoding_options(source_codec, watermark, encoders, quality="source"):
     """Prefer lossless remux; LGPL-only bundles can encode MPEG-4 Part 2."""
-    if not watermark and source_codec in {"h264", "hevc", "mpeg4", "av1"}:
+    if quality=="source" and not watermark and source_codec in {"h264", "hevc", "mpeg4", "av1"}:
         return ["-c:v", "copy"]
     if "libx264" in encoders:
-        return ["-c:v", "libx264", "-crf", "20", "-preset", "medium", "-pix_fmt", "yuv420p"]
-    return ["-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p"]
+        return ["-c:v", "libx264", "-crf", {"source":"20","high":"17","standard":"23","compact":"28"}[quality], "-preset", "medium", "-pix_fmt", "yuv420p"]
+    return ["-c:v", "mpeg4", "-q:v", {"source":"3","high":"2","standard":"4","compact":"7"}[quality], "-pix_fmt", "yuv420p"]
 
-def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, scale=.15, subtitles=None):
+def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, scale=.15, subtitles=None, quality="source", audio_bitrate=192):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.stem + ".partial.mp4")
@@ -90,7 +106,7 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
     streams = probe(video)["streams"]
     video_stream = next(s for s in streams if s["codec_type"] == "video")
     encoders = run([FFMPEG, "-hide_banner", "-encoders"]).stdout
-    encoding = video_encoding_options(video_stream.get("codec_name"), watermark, encoders)
+    encoding = video_encoding_options(video_stream.get("codec_name"), watermark, encoders, quality)
     if watermark:
         if not 0 <= opacity <= 1:
             raise ValueError("Opacity must be between 0 and 1")
@@ -105,7 +121,7 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
         if subtitles: args += ["-i",str(subtitles)]
         args += ["-map", "0:v:0", "-map", "1:a:0"] + encoding
     if subtitles: args += ["-map",f"{3 if watermark else 2}:s:0","-c:s","mov_text","-metadata:s:s:0","language=khm","-disposition:s:0","default"]
-    args += ["-c:a", "aac", "-b:a", "192k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
+    args += ["-c:a", "aac", "-b:a", f"{audio_bitrate}k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
     try:
         run(args)
         report = validate_output(video, temporary, probe)
@@ -148,15 +164,26 @@ async def process_job(job, segments, report, save_segments=None):
         except Exception: return False
     if not cached or not all(valid_audio(p) for p in (vocals,bg)):
         try:
+            stage_devices["separation"]=device
             vocals, bg = await asyncio.to_thread(separate, original, folder / "separated", device)
         except (Exception, SystemExit):
             if device == "cpu": raise RuntimeError("Demucs separation failed")
+            stage_devices["separation"]="cpu"
             vocals, bg = await asyncio.to_thread(separate, original, folder / "separated", "cpu")
         marker.write_text(fingerprint, encoding="utf-8")
 
     if not segments:
         report("transcribing", 0.30)
-        segments = await asyncio.to_thread(transcribe, vocals, "medium", "cuda" if device == "cuda" else "cpu")
+        stage_devices["transcription"]="cuda" if device=="cuda" else "cpu"
+        try: segments = await asyncio.to_thread(transcribe, vocals, "medium", stage_devices["transcription"])
+        except (RuntimeError,ValueError):
+            if stage_devices["transcription"]=="cpu": raise
+            stage_devices["transcription"]="cpu"
+            segments=await asyncio.to_thread(transcribe,vocals,"medium","cpu")
+        if job.get("mode")!="auto":
+            from speaker_suggestions import suggest
+            try: segments=await asyncio.to_thread(suggest,vocals,segments)
+            except (OSError,ValueError,subprocess.SubprocessError): pass
         report("translating", 0.47)
         translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments])
         for s, kh in zip(segments, translations): s["khmer"] = kh
@@ -195,6 +222,6 @@ async def process_job(job, segments, report, save_segments=None):
     if job.get("subtitle_mode","khmer")=="khmer" and segments:
         subtitle_file=folder/"khmer.srt"
         subtitle_file.write_text(export_srt(segments),encoding="utf-8")
-    final = await asyncio.to_thread(render, job["source_path"], mixed, job["output_path"], job.get("watermark"), job.get("wm_opacity",1), job.get("wm_x",.95), job.get("wm_y",.05), job.get("wm_scale",.15), subtitle_file)
+    final = await asyncio.to_thread(render, job["source_path"], mixed, job["output_path"], job.get("watermark"), job.get("wm_opacity",1), job.get("wm_x",.95), job.get("wm_y",.05), job.get("wm_scale",.15), subtitle_file, job.get("export_quality","source"), job.get("audio_bitrate",192))
     # Completion is committed by the scheduler after atomic publication.
     return {"output": final}
