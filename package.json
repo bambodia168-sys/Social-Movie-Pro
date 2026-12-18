@@ -88,6 +88,7 @@
       "category": "public.app-category.video",
       "artifactName": "Social-Movie-Pro-${version}-${arch}.${ext}",
       "hardenedRuntime": true
-    }
+    },
+    "afterPack": "scripts/sign-macos-adhoc.cjs"
   }
 }

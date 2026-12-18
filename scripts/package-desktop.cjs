@@ -29,7 +29,8 @@ if (platform === 'mac') {
     delete env.CSC_LINK;
     delete env.CSC_KEY_PASSWORD;
     delete env.CSC_NAME;
-    args.push('-c.mac.identity=-','-c.mac.notarize=false');
+    env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
+    args.push('-c.mac.notarize=false');
   } else {
     for (const key of ['CSC_LINK','CSC_KEY_PASSWORD','APPLE_ID','APPLE_APP_SPECIFIC_PASSWORD','APPLE_TEAM_ID'])
       if (!env[key]) fail('Missing macOS signing credential: '+key);
