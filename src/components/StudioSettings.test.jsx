@@ -11,6 +11,10 @@ vi.mock('../services/api.js',()=>({request:vi.fn(async path=>({
 }[path]))}));
 
 beforeEach(()=>{
+ request.mockImplementation(async path=>({
+ '/batch/jobs':[], '/batch/status':{running:false,paused:false}, '/voices':{}, '/models':[],
+ '/projects':[], '/system':null
+ }[path]));
  localStorage.clear();
  HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','')};
  HTMLDialogElement.prototype.close=function(){this.removeAttribute('open')};
@@ -19,6 +23,25 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.restoreAllMocks()});
 
 describe('studio settings',()=>{
+ it('saves explicit neural profile settings without changing existing projects',async()=>{
+  const original=request.getMockImplementation();
+  request.mockImplementation(async(path,options)=>{
+    if(path==='/system')return {platform:'Darwin',architecture:'arm64',cpu_threads:8,free_disk_bytes:1e10,ai_settings:{profile:'standard',tts_engine:'edge',whisper_size:'medium',device:'auto'},voice_runtimes:{gguf:{runtime_present:false,weights_present:false,runtime_path:'/engines/gguf'}}};
+    if(path==='/ai/settings')return {updated:0,settings:JSON.parse(options.body)};
+    return original(path);
+  });
+  try{
+    render(<App/>);
+    await screen.findByText('Backend connected');
+    fireEvent.click(screen.getByRole('button',{name:'Studio settings'}));
+    fireEvent.change(screen.getByLabelText('Performance profile'),{target:{value:'balanced'}});
+    expect(screen.getByLabelText('Khmer voice engine').value).toBe('gguf');
+    expect(screen.getByLabelText('Speech recognition').value).toBe('small');
+    fireEvent.click(screen.getByRole('button',{name:'Save defaults for new imports'}));
+    await screen.findByText('AI defaults saved');
+    expect(request).toHaveBeenCalledWith('/ai/settings',{method:'PATCH',body:JSON.stringify({profile:'balanced',whisper_size:'small',device:'auto',tts_engine:'gguf'})});
+  }finally{request.mockImplementation(original)}
+ });
  it('disables queue controls during a standalone active job',async()=>{
   const original=request.getMockImplementation();
   request.mockImplementation(async path=>path==='/batch/status'?{running:false,busy:true,active_jobs:['j']}:path==='/batch/jobs'?[{id:'j',source_path:'episode.mp4',status:'failed',progress:.59}]:original(path));

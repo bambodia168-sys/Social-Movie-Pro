@@ -1,8 +1,22 @@
 import React from 'react';
 import {X, Settings2, ShieldCheck, FolderOpen} from 'lucide-react';
 
-export default function StudioSettings({open,onClose,mode,setMode,consent,setConsent,outputFolder,defaultOutput,chooseOutput,resetOutput,importing,system,t=x=>x}){
+const profiles={
+ standard:{whisper_size:'medium',device:'auto',tts_engine:'edge'},
+ lite:{whisper_size:'small',device:'cpu',tts_engine:'edge'},
+ balanced:{whisper_size:'small',device:'auto',tts_engine:'gguf'},
+ professional:{whisper_size:'medium',device:'auto',tts_engine:'voxcpm'}
+};
+export default function StudioSettings({open,onClose,mode,setMode,consent,setConsent,outputFolder,defaultOutput,chooseOutput,resetOutput,importing,system,project,aiBusy,onSaveAI,t=x=>x}){
  const ref=React.useRef(null);
+ const [ai,setAI]=React.useState({profile:'standard',...profiles.standard});
+ const [saving,setSaving]=React.useState(false),[feedback,setFeedback]=React.useState('');
+ React.useEffect(()=>{if(open){setAI(system?.ai_settings||{profile:'standard',...profiles.standard});setFeedback('')}},[open]);
+ async function saveAI(apply){
+   setSaving(true);setFeedback('');
+   try{const result=await onSaveAI(ai,apply?project:null);setFeedback(apply?t('Updated episodes')+': '+result.updated:t('AI defaults saved'))}
+   catch(e){setFeedback(e.message)}finally{setSaving(false)}
+ }
  React.useEffect(()=>{
    const dialog=ref.current;
    if(open&&!dialog.open)dialog.showModal();
@@ -26,7 +40,22 @@ export default function StudioSettings({open,onClose,mode,setMode,consent,setCon
     <p className="text-xs text-slate-400 break-all my-3">{outputFolder||defaultOutput||t('Default project folder')}</p>
     <div className="flex flex-wrap gap-2"><button className="secondary text-sm" disabled={importing} onClick={chooseOutput}>{t('Change output folder')}</button>{outputFolder&&<button className="secondary text-sm" disabled={importing} onClick={resetOutput}>{t('Use default')}</button>}</div>
    </section>
-   {system&&<section className="settings-section"><h3 className="text-sm font-medium">{t('System performance')}</h3><p className="text-xs text-slate-400 mt-2 leading-relaxed">{system.platform} · {system.architecture} · {system.cpu_threads} CPU · {(system.free_disk_bytes/1e9).toFixed(1)} GB free {Object.entries(system.stage_devices||{}).map(([stage,d])=>' · '+stage+': '+d.toUpperCase())}</p></section>}
+   {system?.ai_settings&&<section className="settings-section">
+    <h3 className="text-sm font-medium">{t('AI engine and performance')}</h3>{system.recommended_profile&&<p className="text-xs text-slate-400 mt-2">{t('Suggested starting profile')}: {system.recommended_profile==='lite'?t('Lite — low memory'):t('Standard')}</p>}
+    <label className="block text-xs mt-3">{t('Performance profile')}<select className="field mt-1" value={ai.profile} disabled={aiBusy||saving} onChange={e=>setAI({profile:e.target.value,...profiles[e.target.value]})}>
+     <option value="standard">{t('Standard')}</option><option value="lite">{t('Lite — low memory')}</option><option value="balanced">{t('Balanced — experimental GGUF')}</option><option value="professional">{t('Professional — local neural')}</option>
+    </select></label>
+    <label className="block text-xs mt-3">{t('Khmer voice engine')}<select className="field mt-1" value={ai.tts_engine} disabled={aiBusy||saving} onChange={e=>setAI({...ai,tts_engine:e.target.value})}>
+     <option value="edge">Edge TTS (online)</option><option value="gguf">VoxCPM2 Lite (experimental GGUF)</option><option value="voxcpm">VoxCPM2 Full (experimental)</option>
+    </select></label>
+    <label className="block text-xs mt-3">{t('Speech recognition')}<select className="field mt-1" value={ai.whisper_size} disabled={aiBusy||saving} onChange={e=>setAI({...ai,whisper_size:e.target.value})}><option value="small">Whisper Small</option><option value="medium">Whisper Medium</option></select></label>
+    <label className="block text-xs mt-3">{t('Hardware acceleration')}<select className="field mt-1" value={ai.device} disabled={aiBusy||saving} onChange={e=>setAI({...ai,device:e.target.value})}><option value="auto">{t('Automatic')}</option><option value="cpu">CPU</option></select></label>
+    {ai.tts_engine!=='edge'&&<div className="mt-3 rounded-lg bg-slate-800 p-3 text-xs space-y-2"><p>{t('Optional runtime')}: {system.voice_runtimes?.[ai.tts_engine]?.runtime_present?t('Detected — not yet tested'):t('Not installed')}</p><p>{t('Model weights')}: {system.voice_runtimes?.[ai.tts_engine]?.weights_present?t('Installed'):t('Download in Model Manager')}</p><p className="break-all text-slate-400">{system.voice_runtimes?.[ai.tts_engine]?.runtime_path}</p><p>{t('See docs/V0.3.0.md for optional runtime setup. No automatic executable downloads.')}</p></div>}
+    <p className="mt-3 text-xs text-slate-400">{t('One episode at a time. Engine choices are saved per episode; no silent voice fallback.')}</p>
+    <div className="flex flex-wrap gap-2 mt-3"><button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(false)}>{t('Save defaults for new imports')}</button>{project&&<button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(true)}>{t('Apply to unfinished episodes in selected project')}</button>}</div>
+    {feedback&&<p className="text-xs mt-2" role="status">{feedback}</p>}
+   </section>}
+   {system&&<section className="settings-section"><h3 className="text-sm font-medium">{t('System performance')}</h3><p className="text-xs text-slate-400 mt-2 leading-relaxed">{system.platform} · {system.architecture} · {system.cpu_threads} CPU · {(system.free_disk_bytes/1e9).toFixed(1)} GB free {system.ram_bytes>0&&<> · {(system.ram_available_bytes/2**30).toFixed(1)}/{(system.ram_bytes/2**30).toFixed(1)} GiB RAM free · {system.cpu_percent}% CPU</>} {Object.entries(system.stage_devices||{}).map(([stage,d])=>' · '+stage+': '+d.toUpperCase())}</p></section>}
    <footer className="settings-footer"><button className="action" onClick={onClose}>{t('Done')}</button></footer>
   </div>
  </dialog>

@@ -1,0 +1,134 @@
+"""Optional local TTS runtimes. The desktop bundle never installs or executes downloads."""
+import asyncio
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+from config import ROOT, FFMPEG
+from model_manager import installed
+from voices import VOICES
+from audio_sync import duration, run
+
+PROFILES = {
+    "standard": {"whisper_size": "medium", "device": "auto", "tts_engine": "edge"},
+    "lite": {"whisper_size": "small", "device": "cpu", "tts_engine": "edge"},
+    "balanced": {"whisper_size": "small", "device": "auto", "tts_engine": "gguf"},
+    "professional": {"whisper_size": "medium", "device": "auto", "tts_engine": "voxcpm"},
+}
+ENGINES = ROOT / "engines"
+GGUF_FILES = ("VoxCPM2-BaseLM-Q8_0.gguf", "VoxCPM2-Acoustic-F16.gguf")
+
+def runtime_path(engine):
+    if engine == "gguf":
+        return ENGINES / "gguf" / ("voxcpm2-cli.exe" if os.name == "nt" else "voxcpm2-cli")
+    return ENGINES / "voxcpm" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+def runtime_status():
+    return {key: {"runtime_present": runtime_path(key).is_file(), "runtime_path": str(runtime_path(key)),
+                  "weights_present": bool(installed(key))} for key in ("gguf", "voxcpm")}
+
+def voice_seed(key):
+    return int(hashlib.sha256(key.encode()).hexdigest()[:7], 16)
+
+def voice_prompt(text, key):
+    preset = VOICES[key]
+    return f"(A natural Khmer-speaking {preset['label'].lower()}, clear expressive dialogue) {text}"
+
+def cache_identity(job, key, text):
+    engine = job.get("tts_engine") or "edge"
+    if engine == "edge":
+        # Preserve all pre-upgrade Edge TTS voice checkpoints.
+        data = [text, VOICES[key]]
+    else:
+        path = installed(engine)
+        data = ["neural-v1", engine, path, job.get("device","auto"), key, voice_prompt(text,key), voice_seed(key)]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+def preflight(job, needs_transcription=True):
+    engine=job.get("tts_engine","edge")
+    if engine not in ("edge","gguf","voxcpm"): raise ValueError("Invalid TTS engine")
+    if engine != "edge":
+        if not installed(engine): raise RuntimeError("Download the selected neural voice model in Model Manager first.")
+        if not runtime_path(engine).is_file(): raise RuntimeError(f"Optional neural runtime missing: {runtime_path(engine)}. See v0.3.0 setup guide.")
+    size=job.get("whisper_size","medium")
+    if size not in ("small","medium"): raise ValueError("Invalid transcription model")
+    if needs_transcription and size=="small" and not installed("whisper_small"):
+        raise RuntimeError("Download Faster Whisper Small in Model Manager for this profile.")
+
+async def spawn_runtime(*args, **kwargs):
+    if os.name=="nt" and getattr(sys,"frozen",False):
+        import ctypes
+        dll=ctypes.windll.kernel32.SetDllDirectoryW
+        dll(None)
+        try: return await asyncio.create_subprocess_exec(*args,**kwargs)
+        finally: dll(str(sys._MEIPASS))
+    return await asyncio.create_subprocess_exec(*args,**kwargs)
+
+class VoiceSession:
+    """Full model stays loaded for one episode only; GGUF runs a bounded CLI per line."""
+    def __init__(self, job):
+        self.job=job
+        self.engine=job.get("tts_engine","edge")
+        self.device=job.get("device","auto")
+        self.proc=None
+
+    async def __aenter__(self): return self
+    async def __aexit__(self,*exc): await self.close()
+
+    async def close(self):
+        if self.proc is not None:
+            if self.proc.returncode is None:
+                try: self.proc.terminate()
+                except ProcessLookupError: pass
+                try: await asyncio.wait_for(self.proc.wait(),10)
+                except asyncio.TimeoutError:
+                    try: self.proc.kill()
+                    except ProcessLookupError: pass
+                    await self.proc.wait()
+            self.proc=None
+
+    async def speak(self,text,target,key):
+        if self.engine=="edge":
+            from pipeline import speak
+            return await speak(text,target,key)
+        target=Path(target)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        raw=target.with_suffix(".neural.wav")
+        tmp=target.with_suffix(".partial.wav")
+        model=installed(self.engine)
+        if not model or not runtime_path(self.engine).is_file(): raise RuntimeError("Neural voice runtime or model missing")
+        raw.unlink(missing_ok=True);tmp.unlink(missing_ok=True)
+        try:
+            if self.engine=="gguf":
+                # auto uses the installed executable's compiled GPU backend.
+                args=[str(runtime_path("gguf")), "-t", voice_prompt(text,key), "-o", str(raw), "--seed", str(voice_seed(key))]
+                if self.device=="cpu": args.append("--cpu")
+                args.extend(str(Path(model)/f) for f in GGUF_FILES)
+                proc=await spawn_runtime(*args,cwd=str(runtime_path("gguf").parent),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+                try: await asyncio.wait_for(proc.wait(),600)
+                finally:
+                    if proc.returncode is None: proc.kill(); await proc.wait()
+                if proc.returncode: raise RuntimeError(f"GGUF voice generation exited with code {proc.returncode}; try CPU or check runtime setup")
+            else:
+                if self.proc is None:
+                    worker=Path(getattr(sys,"_MEIPASS",Path(__file__).parent))/"voxcpm_worker.py"
+                    env={**os.environ,"PYTHONUTF8":"1","HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_DATASETS_OFFLINE":"1"}
+                    # Frozen PyInstaller library environment must not leak into the external venv.
+                    env.pop("LD_LIBRARY_PATH",None)
+                    self.proc=await spawn_runtime(str(runtime_path("voxcpm")),"-u",str(worker),model,self.device,
+                        stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,env=env)
+                req=json.dumps({"text":voice_prompt(text,key),"seed":voice_seed(key),"output":str(raw)},ensure_ascii=False)
+                self.proc.stdin.write((req+"\n").encode("utf-8"))
+                await self.proc.stdin.drain()
+                line=await asyncio.wait_for(self.proc.stdout.readline(),600)
+                if not line: raise RuntimeError("VoxCPM2 runtime exited. Check the Python environment and available memory.")
+                result=json.loads(line.decode("utf-8"))
+                if not result.get("ok"): raise RuntimeError(result.get("error","VoxCPM2 inference failed"))
+            await asyncio.to_thread(run,[FFMPEG,"-y","-i",str(raw),"-ar","48000","-ac","2",str(tmp)])
+            if await asyncio.to_thread(duration,tmp)<=0: raise RuntimeError("Neural engine returned empty audio")
+            tmp.replace(target)
+            return str(target)
+        finally:
+            raw.unlink(missing_ok=True);tmp.unlink(missing_ok=True)

@@ -12,6 +12,7 @@ from model_manager import installed
 from subtitles import export_srt
 import hashlib
 import json
+from voice_engines import VoiceSession, cache_identity, preflight
 
 stage_devices = {}
 
@@ -37,17 +38,18 @@ def separate(audio, workdir, device="cpu"):
 
 def transcribe(wav, model_size="medium", device="cpu"):
     from faster_whisper import WhisperModel
-    model = WhisperModel(installed("whisper") or model_size, device=device, compute_type="int8", download_root=str(MODELS / "whisper"))
+    model = WhisperModel(installed("whisper_small" if model_size=="small" else "whisper") or model_size, device=device, compute_type="int8", download_root=str(MODELS / "whisper"))
     parts, info = model.transcribe(str(wav), language="zh", vad_filter=True)
     return [{"start": float(s.start), "end": float(s.end), "chinese": s.text.strip()} for s in parts]
 
-def translate(texts, model_name="facebook/nllb-200-distilled-600M"):
+def translate(texts, model_name="facebook/nllb-200-distilled-600M", force_cpu=False):
     from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
     import torch
     model_name = installed("translation") or model_name
     tokenizer = AutoTokenizer.from_pretrained(model_name, src_lang="zho_Hans", cache_dir=str(MODELS))
     model = AutoModelForSeq2SeqLM.from_pretrained(model_name, cache_dir=str(MODELS))
     device="cuda" if torch.cuda.is_available() else "mps" if getattr(torch.backends,"mps",None) and torch.backends.mps.is_available() else "cpu"
+    if force_cpu: device="cpu"
     try:
         model=model.to(device)
     except (RuntimeError,NotImplementedError):
@@ -133,6 +135,11 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
     return str(output)
 
 async def process_job(job, segments, report, save_segments=None):
+    preflight(job, not segments)
+    async with VoiceSession(job) as voice_session:
+        return await _process_job(job, segments, report, save_segments, voice_session)
+
+async def _process_job(job, segments, report, save_segments, voice_session):
     """Process one approved job. Needs preinstalled model weights / network for Edge TTS."""
     folder = Path(job["output_dir"]) / job["id"]
     folder.mkdir(parents=True, exist_ok=True)
@@ -157,6 +164,7 @@ async def process_job(job, segments, report, save_segments=None):
         if torch.cuda.is_available(): device = "cuda"
         elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): device = "mps"
     except ImportError: pass
+    if job.get("device")=="cpu": device="cpu"
     stem=folder/"separated"/"htdemucs"/original.stem
     vocals,bg=stem/"vocals.wav",stem/"no_vocals.wav"
     def valid_audio(path):
@@ -175,24 +183,24 @@ async def process_job(job, segments, report, save_segments=None):
     if not segments:
         report("transcribing", 0.30)
         stage_devices["transcription"]="cuda" if device=="cuda" else "cpu"
-        try: segments = await asyncio.to_thread(transcribe, vocals, "medium", stage_devices["transcription"])
+        try: segments = await asyncio.to_thread(transcribe, vocals, job.get("whisper_size","medium"), stage_devices["transcription"])
         except (RuntimeError,ValueError):
             if stage_devices["transcription"]=="cpu": raise
             stage_devices["transcription"]="cpu"
-            segments=await asyncio.to_thread(transcribe,vocals,"medium","cpu")
+            segments=await asyncio.to_thread(transcribe,vocals,job.get("whisper_size","medium"),"cpu")
         if job.get("mode")!="auto":
             from speaker_suggestions import suggest
             try: segments=await asyncio.to_thread(suggest,vocals,segments)
             except (OSError,ValueError,subprocess.SubprocessError): pass
         report("translating", 0.47)
-        translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments])
+        translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for s, kh in zip(segments, translations): s["khmer"] = kh
         if save_segments: segments=save_segments(segments)
         if job.get("mode") != "auto":
             return {"review_required": True, "segments": segments}
     if segments and any(not s.get("khmer", "").strip() for s in segments) and all(s.get("chinese", "").strip() for s in segments):
         report("translating", .47)
-        translations=await asyncio.to_thread(translate,[s["chinese"] for s in segments])
+        translations=await asyncio.to_thread(translate,[s["chinese"] for s in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for s,kh in zip(segments,translations): s["khmer"]=s.get("khmer") or kh
         return {"review_required":True,"segments":segments}
     if not segments and job.get("mode")!="auto":
@@ -204,15 +212,23 @@ async def process_job(job, segments, report, save_segments=None):
     source_duration=duration(job["source_path"])
     if any(s["start"]<0 or s["end"]>source_duration+.02 or s["end"]<=s["start"] for s in segments):
         raise ValueError("Subtitle timing falls outside the video")
+    if job.get("tts_engine","edge")!="edge" or job.get("device")=="cpu":
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available(): torch.cuda.empty_cache()
+            if getattr(torch.backends,"mps",None) and torch.backends.mps.is_available(): torch.mps.empty_cache()
+        except (ImportError,RuntimeError,AttributeError): pass
     clips = []
     timing_issues = []
     export_segments = []
     for i, s in enumerate(segments):
         report("generating_voices", 0.50 + 0.30 * i / max(1, len(segments)))
-        key=hashlib.sha256(json.dumps([s["khmer"], VOICES[s.get("voice","male")]], sort_keys=True).encode()).hexdigest()
+        key=cache_identity(job,s.get("voice","male"),s["khmer"])
         wav = folder / "voices" / f"{key}.wav"
         if not valid_audio(wav):
-            await speak(s["khmer"], wav, s.get("voice", "male"))
+            await voice_session.speak(s["khmer"], wav, s.get("voice", "male"))
         synced = folder / "aligned" / f"{i:06d}.wav"
         actual = await asyncio.to_thread(duration, wav)
         original_slot = s["end"] - s["start"]
@@ -239,6 +255,7 @@ async def process_job(job, segments, report, save_segments=None):
     if timing_issues:
         return {"review_required": True, "segments": segments, "timing_issues": timing_issues}
 
+    await voice_session.close()
     report("mixing", 0.83)
     mixed = folder / "mixed.wav"
     await asyncio.to_thread(mix_timeline, bg, clips, mixed, float(job.get("bg_volume", 0.55)), bool(job.get("ducking")))

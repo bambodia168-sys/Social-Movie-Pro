@@ -1,7 +1,7 @@
 name: Native installer candidates
 on:
   push:
-    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0, fix/v0.2.3-vad-studio]
+    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0, fix/v0.2.3-vad-studio, develop/v0.3.0-neural]
   workflow_dispatch:
     inputs:
       sign_macos:

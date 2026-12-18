@@ -13,6 +13,9 @@ from config import MODELS
 
 CATALOG = {
     "whisper": {"repo":"Systran/faster-whisper-medium","label":"Faster Whisper Medium","license":"MIT"},
+    "whisper_small": {"repo":"Systran/faster-whisper-small","label":"Faster Whisper Small","license":"MIT","optional":True},
+    "voxcpm": {"repo":"openbmb/VoxCPM2","label":"VoxCPM2 Full (optional)","license":"Apache-2.0","optional":True},
+    "gguf": {"repo":"DennisHuang648/VoxCPM2-GGUF","label":"VoxCPM2 Lite Q8 (experimental)","license":"Apache-2.0 upstream; community conversion","optional":True},
     "translation": {"repo":"facebook/nllb-200-distilled-600M","label":"NLLB 600M","license":"CC-BY-NC 4.0 (noncommercial)"},
     "separation": {"repo":None,"label":"Demucs htdemucs","license":"Review weights and dependency notices"},
 }
@@ -23,6 +26,16 @@ _plans = {}
 _samples = {}
 _lock = threading.RLock()
 
+WHISPER_FILES={"config.json","model.bin","tokenizer.json","vocabulary.txt"}
+FULL_FILES={"config.json","model.safetensors","audiovae.pth","tokenizer.json","tokenizer_config.json","special_tokens_map.json","tokenization_voxcpm2.py"}
+GGUF_FILES={"VoxCPM2-BaseLM-Q8_0.gguf","VoxCPM2-Acoustic-F16.gguf"}
+def required_files(key, names=()):
+    if key in ("whisper","whisper_small"): return WHISPER_FILES
+    if key=="voxcpm": return FULL_FILES
+    if key=="gguf": return GGUF_FILES
+    if key=="separation": return {DEMUCS_FILE}
+    return {"config.json","sentencepiece.bpe.model"} | ({"model.safetensors" if "model.safetensors" in names else "pytorch_model.bin"} if names else set())
+
 def marker(key): return MODELS/(key+".json")
 def size(path):
     try: return path.stat().st_size if path.is_file() else 0
@@ -32,9 +45,7 @@ def installed(key):
     try:
         data=json.loads(marker(key).read_text(encoding="utf-8"))
         path=Path(data["path"])
-        required = {"whisper":["config.json","model.bin","tokenizer.json","vocabulary.txt"],
-                    "translation":["config.json","sentencepiece.bpe.model"],
-                    "separation":[DEMUCS_FILE]}[key]
+        required = required_files(key)
         if not path.is_dir() or any(not size(path/f) for f in required): return None
         if key=="translation" and not any(size(path/f) for f in ("model.safetensors","pytorch_model.bin")): return None
         if any(size(path/f)!=n for f,n in data.get("files",{}).items()): return None
@@ -143,7 +154,7 @@ def _hf_download(key):
     from huggingface_hub import HfApi,snapshot_download,hf_hub_download
     repo=CATALOG[key]["repo"]
     pin=MODELS/(key+".revision")
-    info=HfApi().model_info(repo, revision=pin.read_text().strip() if pin.exists() else None, files_metadata=True, token=False)
+    info=HfApi().model_info(repo, revision=pin.read_text().strip() if pin.exists() else ("bffb3df5a29440629464e5e839f4d214c8714c3d" if key=="voxcpm" else None), files_metadata=True, token=False)
     revision=info.sha
     if not revision or not re.fullmatch(r"[0-9a-f]{40}",revision): raise RuntimeError("Model revision unavailable")
     pin.write_text(revision,encoding="utf-8")
@@ -152,8 +163,10 @@ def _hf_download(key):
     plan=[]; files={}; blobs={}; windows=_windows_downloads()
     siblings=info.siblings or []
     names={s.rfilename for s in siblings}
-    if key=="whisper":
+    if key in ("whisper","whisper_small"):
         wanted={"config.json","model.bin","tokenizer.json","vocabulary.txt","preprocessor_config.json"}
+    elif key in ("voxcpm","gguf"):
+        wanted=required_files(key)
     else:
         wanted={"config.json","tokenizer.json","sentencepiece.bpe.model","tokenizer_config.json","special_tokens_map.json","generation_config.json"}
         wanted.add("model.safetensors" if "model.safetensors" in names else "pytorch_model.bin")
@@ -177,7 +190,7 @@ def _hf_download(key):
         blobs[name]=blob
         files[name]=int(length)
         plan.append((int(length),paths))
-    required={"config.json","model.bin","tokenizer.json","vocabulary.txt"} if key=="whisper" else {"config.json","sentencepiece.bpe.model","model.safetensors" if "model.safetensors" in names else "pytorch_model.bin"}
+    required=required_files(key,names)
     if not required.issubset(files): raise RuntimeError("Model listing missing required files")
     with _lock:
         _plans[key]=plan; _samples.pop(key,None)
@@ -193,6 +206,7 @@ def _hf_download(key):
     _update(key,phase="verifying")
     for name,n in files.items():
         if size(path/name)!=n: raise RuntimeError(f"Incomplete model file: {name}")
+        if key in ("gguf","voxcpm") and not windows and not _matches_blob(path/name,n,blobs[name]): raise RuntimeError(f"Model checksum verification failed: {name}")
     return path,revision,files
 
 def _demucs_download(key):

@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory() as scratch:
                SMP_FFMPEG=str(media / ("ffmpeg" + suffix)),
                SMP_FFPROBE=str(media / ("ffprobe" + suffix)))
     env["PATH"] = str(media) + os.pathsep + env.get("PATH", "")
+    if not (engine.parent / "_internal" / "voxcpm_worker.py").is_file():
+        raise RuntimeError("Missing optional VoxCPM2 worker from frozen resources")
     # Test ONNX inference inside the compiled binary itself, including mounted/copied
     # macOS bundles and NSIS-installed Windows resources. No model download required.
     subprocess.run([str(engine), "--self-test-vad"], env=env, check=True, timeout=120)
@@ -46,7 +48,13 @@ with tempfile.TemporaryDirectory() as scratch:
         with urllib.request.urlopen(request, timeout=10) as reply:
             assert reply.status == 200
             json.load(reply)
-        print("Compiled backend health and authenticated models endpoint passed.")
+        request = urllib.request.Request("http://127.0.0.1:8765/system", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as reply:
+            info=json.load(reply)
+            assert info["ai_settings"]["tts_engine"]=="edge"
+            assert set(info["voice_runtimes"])=={"gguf","voxcpm"}
+            assert info.get("ram_bytes",0)>0
+        print("Compiled backend health, models and optional engine settings passed.")
     finally:
         proc.terminate()
         try: proc.wait(timeout=15)

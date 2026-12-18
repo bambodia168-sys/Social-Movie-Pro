@@ -4,6 +4,8 @@ import os
 import uuid
 import secrets
 import mimetypes
+import json
+from voice_engines import PROFILES, runtime_status, VoiceSession
 from subtitles import parse_srt, export_srt
 from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, WebSocket
@@ -18,7 +20,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.2.4")
+app = FastAPI(title="Social Movie Pro", version="0.3.0")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -64,7 +66,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.2.4"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.0"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str):
@@ -100,12 +102,49 @@ def logo_preview(job_id: str, payload: LogoPreview, authorization: str | None=He
     content=path.read_bytes()
     return {"image":"data:"+formats[path.suffix.lower()]+";base64,"+base64.b64encode(content).decode("ascii")}
 
+def ai_defaults():
+    with connection() as db:
+        row=db.execute("SELECT value FROM preferences WHERE key='ai_settings'").fetchone()
+    if row:
+        try: return AISettings.model_validate_json(row["value"]).model_dump()
+        except ValueError: pass
+    return {"profile":"standard",**PROFILES["standard"]}
+
+class AISettings(BaseModel):
+    profile: Literal["standard","lite","balanced","professional"]="standard"
+    whisper_size: Literal["small","medium"]="medium"
+    device: Literal["auto","cpu"]="auto"
+    tts_engine: Literal["edge","gguf","voxcpm"]="edge"
+
+@app.patch("/ai/settings")
+async def save_ai_settings(payload: AISettings, project_id: str | None=None, authorization: str | None=Header(None)):
+    auth(authorization)
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for active processing")
+    data=payload.model_dump()
+    with connection() as db:
+        if project_id and not db.execute("SELECT 1 FROM projects WHERE id=?",(project_id,)).fetchone():
+            raise HTTPException(404,"Project not found")
+        db.execute("INSERT INTO preferences(key,value) VALUES ('ai_settings',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(json.dumps(data),))
+        updated=0
+        if project_id:
+            updated=db.execute("UPDATE jobs SET tts_engine=?,whisper_size=?,device=? WHERE project_id=? AND status NOT IN ('running','completed','cancelled')",
+                (data["tts_engine"],data["whisper_size"],data["device"],project_id)).rowcount
+    return {"settings":data,"updated":updated}
+
 @app.get("/system")
 def system_info(authorization: str | None=Header(None)):
     auth(authorization)
     import platform, shutil
     from pipeline import stage_devices
-    return {"platform":platform.system(),"architecture":platform.machine(),
+    memory={}
+    try:
+        import psutil
+        ram=psutil.virtual_memory()
+        memory={"ram_bytes":ram.total,"ram_available_bytes":ram.available,"cpu_percent":psutil.cpu_percent(),
+                "recommended_profile":"lite" if ram.total < 12*2**30 else "standard"}
+    except ImportError: pass
+    return {**memory,"ai_settings":ai_defaults(),"voice_runtimes":runtime_status(),
+            "platform":platform.system(),"architecture":platform.machine(),
             "cpu_threads":os.cpu_count(),"free_disk_bytes":shutil.disk_usage(ROOT).free,
             "stage_devices":dict(stage_devices)}
 
@@ -128,7 +167,10 @@ async def download_all(consent: bool=False, authorization: str | None=Header(Non
     auth(authorization)
     if not consent: raise HTTPException(400,"Explicit consent required")
     if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for the current AI operation")
-    keys=[k for k in CATALOG if not installed(k)]
+    settings=ai_defaults()
+    wanted=["whisper_small" if settings["whisper_size"]=="small" else "whisper","translation","separation"]
+    if settings["tts_engine"]!="edge": wanted.append(settings["tts_engine"])
+    keys=[k for k in wanted if not installed(k)]
     reserve(keys)
     asyncio.create_task(install_many(keys))
     return {"queued":keys}
@@ -183,13 +225,14 @@ def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
         if ep is not None: counts[ep]=counts.get(ep,0)+1
     warnings += [f"Duplicate episode {ep}" for ep,n in counts.items() if n>1]
     job_ids=[]
+    settings=ai_defaults()
     with connection() as db:
         db.execute("INSERT INTO projects (id,name,source_dir,output_dir) VALUES (?,?,?,?)", (pid, req.name, str(Path(req.folder).resolve()) if req.folder else "", str(target)))
         for i,item in enumerate(valid):
             jid = str(uuid.uuid4())
             job_ids.append(jid)
             destination = target / f"{i+1:04d}_{Path(item['name']).stem}_KH.mp4"
-            db.execute("INSERT INTO jobs (id,project_id,episode,source_path,output_path,mode,consent) VALUES (?,?,?,?,?,?,?)", (jid,pid,item["episode"],item["path"],str(destination),req.mode,int(req.consent)))
+            db.execute("INSERT INTO jobs (id,project_id,episode,source_path,output_path,mode,consent,tts_engine,whisper_size,device) VALUES (?,?,?,?,?,?,?,?,?,?)", (jid,pid,item["episode"],item["path"],str(destination),req.mode,int(req.consent),settings["tts_engine"],settings["whisper_size"],settings["device"]))
     return {"project_id":pid,"count":len(valid),"episodes":valid,"warnings":warnings,"job_ids":job_ids,"output_dir":str(target)}
 
 @app.get("/batch/jobs")
@@ -455,16 +498,31 @@ class VoicePreview(BaseModel):
     text: str=Field(min_length=1,max_length=500)
     voice: str
     consent: bool=False
+    job_id: str | None=None
 
 @app.post("/voices/preview")
 async def preview_voice(payload: VoicePreview, authorization: str | None=Header(None)):
     auth(authorization)
     if not payload.consent or payload.voice not in VOICES: raise HTTPException(400,"Consent and valid voice required")
     target=ROOT/"previews"/(str(uuid.uuid4())+".wav")
-    await speak(payload.text,target,payload.voice)
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for active processing")
+    settings=ai_defaults()
+    if payload.job_id:
+        with connection() as db:
+            row=db.execute("SELECT tts_engine,device FROM jobs WHERE id=?",(payload.job_id,)).fetchone()
+            if not row: raise HTTPException(404,"Episode not found")
+            settings=dict(row)
+    active.add("voice-preview")
     import base64
-    try: return {"audio":"data:audio/wav;base64,"+base64.b64encode(target.read_bytes()).decode()}
-    finally: target.unlink(missing_ok=True)
+    try:
+        async with VoiceSession(settings) as session:
+            await session.speak(payload.text,target,payload.voice)
+        return {"audio":"data:audio/wav;base64,"+base64.b64encode(target.read_bytes()).decode()}
+    except (ValueError,RuntimeError,OSError,asyncio.TimeoutError) as exc:
+        raise HTTPException(422,str(exc)[:400] or "Voice preview timed out") from exc
+    finally:
+        target.unlink(missing_ok=True)
+        active.discard("voice-preview")
 
 @app.websocket("/ws/progress")
 async def progress_ws(ws: WebSocket):
