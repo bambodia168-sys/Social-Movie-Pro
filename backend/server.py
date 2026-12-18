@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from database import init, connection
 from episode_detector import scan
@@ -50,6 +51,16 @@ def startup():
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "social-movie-pro", "version": "0.1.0"}
+
+@app.get("/media/preview/{job_id}")
+def media_preview(job_id: str, token: str):
+    auth(f"Bearer {token}")
+    with connection() as db:
+        row = db.execute("SELECT source_path FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None: raise HTTPException(404, "Episode not found")
+    path = Path(row["source_path"])
+    if not path.is_file(): raise HTTPException(404, "Source video missing")
+    return FileResponse(path, media_type="video/mp4")
 
 @app.get("/voices")
 def voices(authorization: str | None = Header(None)):
