@@ -2,6 +2,12 @@
 set -euo pipefail
 pip_args=(-r backend/requirements.txt pyinstaller setuptools==80.9.0)
 if [[ "$(uname -s)" == Darwin && "$(uname -m)" == x86_64 ]]; then
+  # The sphn dependency builds its bundled Opus library using an older
+  # CMake minimum; CMake 4 removes that compatibility policy.
+  python3 -m pip install "cmake>=3.27,<4"
+  export PATH="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))'):$PATH"
+  export CMAKE_POLICY_VERSION_MINIMUM=3.5
+  cmake --version
   pip_args+=(-c backend/constraints-intel-mac.txt)
 fi
 python3 -m pip install "${pip_args[@]}"

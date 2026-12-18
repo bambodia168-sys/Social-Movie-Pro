@@ -18,5 +18,5 @@ for (const name of ['ffmpeg','ffprobe']) {
   if(result.error || result.status!==0)fail(name+' failed native executable validation.');
 }
 const builder = require.resolve('electron-builder/cli.js');
-const result=spawnSync(process.execPath,[builder,'--'+platform,platform==='win'?'nsis':'dmg','--'+arch],{cwd:root,stdio:'inherit',windowsHide:true});
+const result=spawnSync(process.execPath,[builder,'--'+platform,platform==='win'?'nsis':'dmg','--'+arch,'--publish','never'],{cwd:root,stdio:'inherit',windowsHide:true});
 if(result.error || result.status!==0)fail('electron-builder failed.');

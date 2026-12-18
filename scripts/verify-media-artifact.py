@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 platform, arch = sys.argv[1:]
 assert (platform, arch) in {("win", "x64"), ("mac", "x64"), ("mac", "arm64")}
 # Only the exact build script used in run 50198428328 can reuse its media.
-assert hashlib.sha256((root / "scripts/build-media.sh").read_bytes()).hexdigest() == "a0badc3fb6d937a8ac8f178772ea3369b48c4487745db98ae88bd2046635cd91"
+assert hashlib.sha256((root / "scripts/build-media.sh").read_text(encoding="utf-8").encode("utf-8")).hexdigest() == "a0badc3fb6d937a8ac8f178772ea3369b48c4487745db98ae88bd2046635cd91"
 path = root / "bin" / platform / arch
 suffix = ".exe" if platform == "win" else ""
 files = {"ffmpeg" + suffix, "ffprobe" + suffix, "ffmpeg-7.1.6.tar.xz"}
