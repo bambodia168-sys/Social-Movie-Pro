@@ -1,0 +1,29 @@
+name: macOS installers
+on:
+  workflow_dispatch:
+jobs:
+  macos:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: bash scripts/build-backend.sh
+      - run: npm install
+      - run: npm run build:ui
+      - run: npx electron-builder --mac dmg --${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: social-movie-pro-mac-${{ matrix.arch }}
+          path: dist-installers/*.dmg
