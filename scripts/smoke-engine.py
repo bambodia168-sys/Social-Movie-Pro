@@ -26,6 +26,9 @@ with tempfile.TemporaryDirectory() as scratch:
                SMP_FFMPEG=str(media / ("ffmpeg" + suffix)),
                SMP_FFPROBE=str(media / ("ffprobe" + suffix)))
     env["PATH"] = str(media) + os.pathsep + env.get("PATH", "")
+    # Test ONNX inference inside the compiled binary itself, including mounted/copied
+    # macOS bundles and NSIS-installed Windows resources. No model download required.
+    subprocess.run([str(engine), "--self-test-vad"], env=env, check=True, timeout=120)
     proc = subprocess.Popen([str(engine)], env=env)
     try:
         for _ in range(90):

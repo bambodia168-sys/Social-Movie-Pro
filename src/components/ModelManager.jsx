@@ -1,12 +1,13 @@
 import React from 'react';
 const amount=n=>!Number.isFinite(n)?'—':n>=1e9?`${(n/1e9).toFixed(2)} GB`:n>=1e6?`${(n/1e6).toFixed(1)} MB`:`${(n/1e3).toFixed(0)} KB`;
 const eta=n=>!Number.isFinite(n)?'—':n>=3600?`${Math.floor(n/3600)}h ${Math.floor(n%3600/60)}m`:n>=60?`${Math.floor(n/60)}m ${n%60}s`:`${n}s`;
-export default function ModelManager({models,consent,queue,onDownload,t=x=>x}) {
+export default function ModelManager({models,consent,queue,onDownload,onSettings,t=x=>x}) {
  const busy=models.some(m=>['downloading','queued'].includes(m.status));
  const completed=models.filter(m=>m.installed).length;
  return <section className="panel">
  <div className="flex items-center justify-between gap-4 flex-wrap"><div><h1 className="text-xl font-bold">{t('AI Model Manager')}</h1><p className="text-sm text-slate-400 mt-1">{completed}/{models.length} {t('models installed')}</p></div><button className="action" disabled={!consent||queue.running||busy||!models.length||completed===models.length} onClick={()=>onDownload('all')}>{t('Download all missing')}</button></div>
  <p className="text-sm text-slate-400 my-4">{t('Models download one at a time. Existing cached files are reused. Keep the app open.')}</p>
+ {!consent&&<div className="flex items-center justify-between gap-3 text-sm text-slate-300 mb-4"><span>{t("Confirm AI model permissions in Settings to download models.")}</span><button className="secondary shrink-0" onClick={onSettings}>{t("Settings")}</button></div>}
  <div className="space-y-3">{models.map(m=>{
  const active=m.status==='downloading', queued=m.status==='queued';
  const status=m.status||(m.installed?'installed':'not_installed');
