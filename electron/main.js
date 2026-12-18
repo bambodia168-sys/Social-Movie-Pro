@@ -78,12 +78,36 @@ app.whenReady().then(() => {
     return !result.canceled;
   });
   windowCreate();
+  if (app.isPackaged && process.env.SMP_PACKAGED_SMOKE === '1') {
+    // Only CI opts in. Walk through the real preload, renderer and API startup.
+    (async () => {
+      for (let attempt = 0; attempt < 90; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (window.isDestroyed()) throw Error('Studio window closed during smoke test');
+        const ready = await window.webContents.executeJavaScript(
+          "document.body.innerText.includes('Social Movie Pro') && document.body.innerText.includes('Backend connected')"
+        ).catch(() => false);
+        if (ready) {
+          console.log('Packaged Electron UI and authenticated API smoke passed.');
+          stopBackend();
+          app.exit(0);
+          return;
+        }
+      }
+      throw Error('Packaged studio did not connect to its backend');
+    })().catch(error => {
+      console.error(error);
+      stopBackend();
+      app.exit(1);
+    });
+  }
 });
-app.on('before-quit', () => {
+function stopBackend() {
   if (backend && !backend.killed) {
     if (process.platform==='win32'&&backend.pid) execFile('taskkill',['/pid',String(backend.pid),'/T','/F'],()=>{});
     else if(backend.pid){ try{process.kill(-backend.pid,'SIGTERM')}catch{backend.kill()} }
   }
-});
+}
+app.on('before-quit', stopBackend);
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) windowCreate(); });

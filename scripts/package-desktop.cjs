@@ -18,5 +18,23 @@ for (const name of ['ffmpeg','ffprobe']) {
   if(result.error || result.status!==0)fail(name+' failed native executable validation.');
 }
 const builder = require.resolve('electron-builder/cli.js');
-const result=spawnSync(process.execPath,[builder,'--'+platform,platform==='win'?'nsis':'dmg','--'+arch,'--publish','never'],{cwd:root,stdio:'inherit',windowsHide:true});
+const args = [builder,'--'+platform,platform==='win'?'nsis':'dmg','--'+arch,'--publish','never'];
+const env = {...process.env};
+if (platform === 'mac') {
+  const signing = env.SMP_MAC_SIGNING || 'adhoc';
+  if (!['adhoc','developer-id'].includes(signing)) fail('Unknown macOS signing mode.');
+  env.CSC_IDENTITY_AUTO_DISCOVERY = 'true';
+  if (signing === 'adhoc') {
+    // An ad-hoc signature seals the bundle but is NOT trusted by Gatekeeper.
+    delete env.CSC_LINK;
+    delete env.CSC_KEY_PASSWORD;
+    delete env.CSC_NAME;
+    args.push('-c.mac.identity=-','-c.mac.notarize=false');
+  } else {
+    for (const key of ['CSC_LINK','CSC_KEY_PASSWORD','APPLE_ID','APPLE_APP_SPECIFIC_PASSWORD','APPLE_TEAM_ID'])
+      if (!env[key]) fail('Missing macOS signing credential: '+key);
+    args.push('-c.forceCodeSigning=true','-c.mac.notarize=true');
+  }
+}
+const result=spawnSync(process.execPath,args,{cwd:root,stdio:'inherit',windowsHide:true,env});
 if(result.error || result.status!==0)fail('electron-builder failed.');

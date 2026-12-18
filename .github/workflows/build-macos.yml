@@ -45,7 +45,12 @@ jobs:
       - run: npm run build:mac
         env:
           SMP_EXPECTED_ARCH: ${{ matrix.arch }}
+      - name: Verify ad-hoc app signature and launch studio
+        run: |
+          dmg="$(find dist-installers -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$dmg"
+          bash scripts/verify-macos-installer.sh "$dmg" adhoc
       - uses: actions/upload-artifact@v4
         with:
-          name: social-movie-pro-mac-${{ matrix.arch }}
+          name: social-movie-pro-mac-${{ matrix.arch }}-adhoc-test
           path: dist-installers/*.dmg
