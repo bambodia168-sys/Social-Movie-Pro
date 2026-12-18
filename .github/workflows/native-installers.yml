@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   candidate:
     timeout-minutes: 120
@@ -33,8 +34,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Reuse verified media from earlier native run
+        id: reuse
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: media-${{ matrix.platform }}-${{ matrix.arch }}
+          run-id: 50198428328
+          github-token: ${{ github.token }}
+          path: bin/${{ matrix.platform }}/${{ matrix.arch }}/
+      - name: Verify reused native media
+        id: verify
+        if: steps.reuse.outcome == 'success'
+        continue-on-error: true
+        run: python scripts/verify-media-artifact.py ${{ matrix.platform }} ${{ matrix.arch }}
       - uses: msys2/setup-msys2@v2
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify.outcome != 'success'
         with:
           msystem: UCRT64
           install: >-
@@ -46,11 +61,11 @@ jobs:
             tar
             xz
       - name: Build signed-source FFmpeg on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify.outcome != 'success'
         shell: msys2 {0}
         run: bash scripts/build-media.sh
       - name: Build signed-source FFmpeg on macOS
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.verify.outcome != 'success'
         run: |
           command -v gpg || brew install gnupg
           bash scripts/build-media.sh
