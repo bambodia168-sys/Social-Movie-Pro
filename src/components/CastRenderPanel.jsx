@@ -1,0 +1,7 @@
+import React from 'react';
+const presets=[['female','តួឯកស្រី · Lead Female'],['male','តួឯកប្រុស · Lead Male'],['supporting_male','តួរងប្រុស · Supporting Male'],['extra_female','តួសាមញ្ញស្រី · Extra Female']];
+export default function CastRenderPanel({onRender,disabled}) { const [bg,setBg]=React.useState(55); const [watermark,setWatermark]=React.useState('');
+ return <aside className="space-y-4"><section className="panel"><h2 className="font-bold mb-3">Cast · តួអង្គ</h2>{presets.map(([key,label])=><div className="flex gap-2 items-center py-2 border-b border-slate-700 text-sm" key={key}><span className="h-2.5 w-2.5 rounded-full bg-cyan-400"/>{label}</div>)}</section>
+ <section className="panel"><h2 className="font-bold mb-3">Watermark · ឡូហ្គោ</h2><p className="text-sm text-slate-400">Watermark setting is planned for a subsequent render API update.</p><input className="field mt-2" placeholder="Logo file path (not applied yet)" value={watermark} onChange={e=>setWatermark(e.target.value)} disabled/></section>
+ <section className="panel"><h2 className="font-bold mb-3">Render · បញ្ចេញវីដេអូ</h2><label className="text-sm">Background volume: {bg}%</label><input type="range" min="0" max="100" className="w-full accent-indigo-500" value={bg} onChange={e=>setBg(+e.target.value)} disabled/><p className="text-xs text-slate-400 mb-3">Additional render controls will be wired to the backend.</p><button className="action w-full" disabled={disabled} onClick={onRender}>Start selected episode</button></section></aside>;
+}
