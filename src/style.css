@@ -10,3 +10,14 @@ button:disabled { opacity:.45; cursor:not-allowed; }
 .action { background:#6366f1; color:white; padding:9px 15px; border-radius:10px; font-weight:600; }
 .secondary { background:#283650; padding:9px 13px; border-radius:9px; }
 .field { background:#0e1728; border:1px solid #34425c; border-radius:8px; padding:8px; width:100%; min-width:0; }
+.model-progress {height:10px; border:0; border-radius:10px; overflow:hidden; accent-color:#818cf8;background:#29364c;}
+.model-progress::-webkit-progress-bar {background:#29364c;border-radius:10px;}
+.model-progress::-webkit-progress-value {background:linear-gradient(90deg,#6366f1,#a78bfa);border-radius:10px;transition:width .25s;}
+.model-progress:indeterminate { animation: model-pulse 1.5s ease-in-out infinite alternate; }
+@keyframes model-pulse { from {opacity:.45} to {opacity:1} }
+.timeline-track {height:76px;position:relative;background:#0e1728;border:1px solid #34425c;border-radius:6px;overflow:hidden;cursor:crosshair}
+.wave-bars {display:flex;align-items:center;justify-content:stretch;gap:1px;height:100%;padding:4px}
+.wave-bars i {flex:1;min-width:1px;background:#64b5c6;border-radius:2px}
+.timeline-playhead {height:100%;position:absolute;top:0;width:2px;background:#f8fafc;pointer-events:none}
+.dialogue-track {height:32px;position:relative;margin-top:4px;border-radius:5px;background:#0e1728;overflow:hidden}
+.clip {position:absolute;height:100%;min-width:2px;border:1px solid #818cf8;border-radius:4px;overflow:hidden;font-size:11px}
