@@ -7,7 +7,7 @@ from unittest.mock import patch
 from subprocess import run
 from subtitles import parse_srt, export_srt
 from voices import VOICES
-from pipeline import render, probe
+from pipeline import render, probe, video_encoding_options
 from audio_sync import mix_timeline
 from quality import validate_output
 
@@ -19,13 +19,17 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(export_srt([dict(rows[0],khmer=rows[0]["text"])]).strip(),text.strip())
     def test_bad_srt(self):
         with self.assertRaises(ValueError): parse_srt("1\n00:00:02,000 --> 00:00:01,000\nx")
+    def test_encode_selection(self):
+        self.assertEqual(video_encoding_options("h264", False, ""), ["-c:v", "copy"])
+        self.assertIn("mpeg4", video_encoding_options("h264", True, ""))
+        self.assertIn("libx264", video_encoding_options("h264", True, "libx264"))
     def test_presets(self):
         self.assertEqual(len(VOICES),16)
         self.assertEqual(len({v["id"] for v in VOICES.values()}),16)
     def test_real_render(self):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); source=d/"source.mp4"; wav=d/"voice.wav"; output=d/"output.mp4"
-            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=160x128:r=25:d=2","-f","lavfi","-i","sine=f=440:d=2","-c:v","libx264","-c:a","aac","-shortest",str(source)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=160x128:r=25:d=2","-f","lavfi","-i","sine=f=440:d=2","-c:v","mpeg4","-c:a","aac","-shortest",str(source)],check=True)
             run(["ffmpeg","-v","error","-y","-f","lavfi","-i","sine=f=880:d=1",str(wav)],check=True)
             old=source.read_bytes()
             render(source,wav,output)
@@ -36,11 +40,12 @@ class TestWorkflow(unittest.TestCase):
     def test_subtitles_and_watermark(self):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); source=d/"source.mp4"; wav=d/"voice.wav"; output=d/"output.mp4"; logo=d/"logo.png"; srt=d/"khmer.srt"
-            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=160x128:r=25:d=2","-f","lavfi","-i","sine=f=440:d=2","-c:v","libx264","-c:a","aac","-shortest",str(source)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=160x128:r=25:d=2","-f","lavfi","-i","sine=f=440:d=2","-c:v","mpeg4","-c:a","aac","-shortest",str(source)],check=True)
             run(["ffmpeg","-v","error","-y","-f","lavfi","-i","sine=f=880:d=2",str(wav)],check=True)
             run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=red:s=32x32","-frames:v","1","-threads","1",str(logo)],check=True)
             srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nសួស្តី\n",encoding="utf-8")
-            render(source,wav,output,logo,.7,.5,.5,.2,srt)
+            with patch("pipeline.video_encoding_options", return_value=["-c:v","mpeg4","-q:v","3","-pix_fmt","yuv420p"]):
+                render(source,wav,output,logo,.7,.5,.5,.2,srt)
             self.assertIn("subtitle",{v["codec_type"] for v in probe(output)["streams"]})
     def test_ducking(self):
         with tempfile.TemporaryDirectory() as d:

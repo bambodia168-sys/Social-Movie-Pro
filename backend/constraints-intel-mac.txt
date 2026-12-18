@@ -1,0 +1,11 @@
+# Experimental Intel Mac candidate only; upstream stopped contemporary x86 macOS wheels.
+# Do not distribute this older runtime to end users without a security review.
+torch==2.2.2
+torchaudio==2.2.2
+transformers==4.44.2
+numpy<2
+
+# CPython 3.11 Intel macOS wheel exists for this version; avoid source build.
+sentencepiece==0.2.1
+# This exact version already built successfully on the Intel runner.
+sphn==0.2.1

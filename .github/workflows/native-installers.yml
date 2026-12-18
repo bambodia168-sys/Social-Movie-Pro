@@ -1,0 +1,122 @@
+name: Native installer candidates
+on:
+  push:
+    branches: [build/native-installers]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+            platform: win
+          - runner: macos-15
+            arch: arm64
+            platform: mac
+          - runner: macos-15-intel
+            arch: x64
+            platform: mac
+    runs-on: ${{ matrix.runner }}
+    env:
+      SMP_EXPECTED_ARCH: ${{ matrix.arch }}
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Reuse verified media from earlier native run
+        id: reuse
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: media-${{ matrix.platform }}-${{ matrix.arch }}
+          run-id: 50198428328
+          github-token: ${{ github.token }}
+          path: bin/${{ matrix.platform }}/${{ matrix.arch }}/
+      - name: Verify reused native media
+        id: verify
+        if: steps.reuse.outcome == 'success'
+        continue-on-error: true
+        run: python scripts/verify-media-artifact.py ${{ matrix.platform }} ${{ matrix.arch }}
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows' && steps.verify.outcome != 'success'
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-zlib
+            make
+            gnupg
+            curl
+            tar
+            xz
+      - name: Build signed-source FFmpeg on Windows
+        if: runner.os == 'Windows' && steps.verify.outcome != 'success'
+        shell: msys2 {0}
+        run: bash scripts/build-media.sh
+      - name: Build signed-source FFmpeg on macOS
+        if: runner.os == 'macOS' && steps.verify.outcome != 'success'
+        run: |
+          command -v gpg || brew install gnupg
+          bash scripts/build-media.sh
+      - name: Upload verified media and corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-${{ matrix.platform }}-${{ matrix.arch }}
+          path: bin/${{ matrix.platform }}/${{ matrix.arch }}/
+          if-no-files-found: error
+      - name: Native media smoke tests
+        shell: bash
+        run: |
+          python -m pip install pytest fastapi httpx uvicorn
+          export SMP_HOME="$(mktemp -d)"
+          export SMP_LOCAL_TOKEN=ci-test
+          export PYTHONPATH=backend
+          export PATH="$PWD/bin/${{ matrix.platform }}/${{ matrix.arch }}:$PATH"
+          python -m pytest -q backend/tests
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-backend.ps1
+      - if: runner.os == 'macOS'
+        run: bash scripts/build-backend.sh
+      - run: python scripts/smoke-engine.py
+      - run: npm install
+      - run: npm run build:${{ matrix.platform }}
+      - name: Install NSIS and test bundled resources
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist-installers/*.exe | Select-Object -First 1
+          if (-not $installer) { throw "No installer" }
+          $destination = "C:\smp-native-smoke"
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList @("/S", "/D=$destination") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited $($p.ExitCode)" }
+          python scripts/smoke-engine.py "$destination/resources"
+          if ($LASTEXITCODE -ne 0) { throw "Installed engine smoke test failed" }
+      - name: Mount DMG and test bundled resources
+        if: runner.os == 'macOS'
+        run: |
+          mount="$(mktemp -d)"
+          trap 'hdiutil detach "$mount" || true; rmdir "$mount" || true' EXIT
+          dmg="$(find dist-installers -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$dmg"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
+          python scripts/smoke-engine.py "$mount/Social Movie Pro.app/Contents/Resources"
+      - name: Upload unsigned installer candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: social-movie-pro-${{ matrix.platform }}-${{ matrix.arch }}-candidate
+          path: |
+            dist-installers/*.exe
+            dist-installers/*.dmg
+          if-no-files-found: error
