@@ -1,0 +1,189 @@
+"""Local speech stages and token-free online Edge TTS. Optional models load lazily."""
+import asyncio
+import os
+import subprocess
+from pathlib import Path
+from config import FFMPEG, FFPROBE, MODELS
+from audio_sync import run, normalize_segment, mix_timeline, duration
+
+from voices import VOICES
+from quality import validate_output
+from model_manager import installed
+from subtitles import export_srt
+import hashlib
+import json
+
+def probe(path):
+    import json
+    return json.loads(run([FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]).stdout)
+
+def extract(video, wav):
+    Path(wav).parent.mkdir(parents=True, exist_ok=True)
+    run([FFMPEG, "-y", "-i", video, "-vn", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", wav])
+    return wav
+
+def separate(audio, workdir, device="cpu"):
+    """Demucs two-stem output; no claim of perfect source separation."""
+    from demucs.separate import main
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    main(["--two-stems=vocals", "-n", "htdemucs", "-d", device, "-o", str(workdir), str(audio)])
+    stem = workdir / "htdemucs" / Path(audio).stem
+    return stem / "vocals.wav", stem / "no_vocals.wav"
+
+def transcribe(wav, model_size="medium", device="cpu"):
+    from faster_whisper import WhisperModel
+    model = WhisperModel(installed("whisper") or model_size, device=device, compute_type="int8", download_root=str(MODELS / "whisper"))
+    parts, info = model.transcribe(str(wav), language="zh", vad_filter=True)
+    return [{"start": float(s.start), "end": float(s.end), "chinese": s.text.strip()} for s in parts]
+
+def translate(texts, model_name="facebook/nllb-200-distilled-600M"):
+    from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+    import torch
+    model_name = installed("translation") or model_name
+    tokenizer = AutoTokenizer.from_pretrained(model_name, src_lang="zho_Hans", cache_dir=str(MODELS))
+    model = AutoModelForSeq2SeqLM.from_pretrained(model_name, cache_dir=str(MODELS))
+    results = []
+    for i in range(0, len(texts), 8):
+        batch = tokenizer(texts[i:i+8], return_tensors="pt", padding=True, truncation=True, max_length=512)
+        with torch.inference_mode():
+            tokens = model.generate(**batch, forced_bos_token_id=tokenizer.convert_tokens_to_ids("khm_Khmr"), max_new_tokens=256)
+        results.extend(tokenizer.batch_decode(tokens, skip_special_tokens=True))
+    return results
+
+async def speak(text, wav_path, voice_key="male"):
+    import edge_tts
+    preset = VOICES.get(voice_key, VOICES["male"])
+    target = Path(wav_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mp3 = target.with_suffix(".mp3")
+    wav_tmp = target.with_suffix(".partial.wav")
+    speech = edge_tts.Communicate(text, preset["voice"], rate=preset["rate"], pitch=preset["pitch"])
+    for attempt in range(3):
+        try:
+            await asyncio.wait_for(speech.save(str(mp3)), timeout=90)
+            break
+        except (Exception) as exc:
+            if attempt == 2: raise
+            await asyncio.sleep(2 ** attempt)
+            speech = edge_tts.Communicate(text, preset["voice"], rate=preset["rate"], pitch=preset["pitch"])
+    await asyncio.to_thread(run, [FFMPEG, "-y", "-i", str(mp3), "-ar", "48000", "-ac", "2", str(wav_tmp)])
+    if duration(wav_tmp) <= 0: raise ValueError("Empty speech audio")
+    wav_tmp.replace(target)
+    mp3.unlink(missing_ok=True)
+    return str(target)
+
+def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, scale=.15, subtitles=None):
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(output.stem + ".partial.mp4")
+    if output.exists(): raise FileExistsError(f"Output already exists: {output}")
+    args = [FFMPEG, "-y", "-i", str(video), "-i", str(mix_audio)]
+    if watermark:
+        if not 0 <= opacity <= 1:
+            raise ValueError("Opacity must be between 0 and 1")
+        args += ["-i", str(watermark)]
+        if subtitles: args += ["-i",str(subtitles)]
+        if not (0 <= x <= 1 and 0 <= y <= 1 and .01 <= scale <= 1): raise ValueError("Invalid watermark geometry")
+        streams=probe(video)["streams"]
+        width=next(s["width"] for s in streams if s["codec_type"]=="video")
+        pixels=max(2, round(width*scale))
+        graph = f"[2:v]scale={pixels}:-1,format=rgba,colorchannelmixer=aa={opacity}[wm];[0:v][wm]overlay=(W-w)*{x}:(H-h)*{y}[v]"
+        args += ["-filter_complex", graph, "-map", "[v]", "-map", "1:a", "-c:v", "libx264", "-crf", "20", "-preset", "medium"]
+    else:
+        if subtitles: args += ["-i",str(subtitles)]
+        args += ["-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-crf", "20", "-preset", "medium", "-pix_fmt", "yuv420p"]
+    if subtitles: args += ["-map",f"{3 if watermark else 2}:s:0","-c:s","mov_text","-metadata:s:s:0","language=khm","-disposition:s:0","default"]
+    args += ["-c:a", "aac", "-b:a", "192k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
+    try:
+        run(args)
+        report = validate_output(video, temporary, probe)
+        # Hard-link is an atomic no-clobber publication on the same volume.
+        os.link(temporary, output)
+        output.with_suffix(".qc.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(output)
+
+async def process_job(job, segments, report, save_segments=None):
+    """Process one approved job. Needs preinstalled model weights / network for Edge TTS."""
+    folder = Path(job["output_dir"]) / job["id"]
+    folder.mkdir(parents=True, exist_ok=True)
+    if not job.get("consent"): raise ValueError("Review model license and online TTS disclosure before processing")
+    if Path(job["source_path"]).resolve() == Path(job["output_path"]).resolve(): raise ValueError("Cannot overwrite source")
+    original = folder / "original.wav"
+    report("extracting", 0.05)
+    # Repeat extraction unless a validated checkpoint matches the source fingerprint.
+    stat=Path(job["source_path"]).stat()
+    fingerprint=f"{stat.st_size}:{stat.st_mtime_ns}"
+    marker=folder/"source.json"
+    cached=marker.exists() and marker.read_text(encoding="utf-8")==fingerprint
+    if marker.exists() and not cached and segments:
+        raise ValueError("Source file has changed; reimport as a new episode")
+    if not cached or not original.exists():
+        await asyncio.to_thread(extract, job["source_path"], original)
+    
+    report("separating", 0.15)
+    device = "cpu"
+    try:
+        import torch
+        if torch.cuda.is_available(): device = "cuda"
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): device = "mps"
+    except ImportError: pass
+    stem=folder/"separated"/"htdemucs"/original.stem
+    vocals,bg=stem/"vocals.wav",stem/"no_vocals.wav"
+    def valid_audio(path):
+        try: return path.is_file() and duration(path)>0
+        except Exception: return False
+    if not cached or not all(valid_audio(p) for p in (vocals,bg)):
+        try:
+            vocals, bg = await asyncio.to_thread(separate, original, folder / "separated", device)
+        except (Exception, SystemExit):
+            if device == "cpu": raise RuntimeError("Demucs separation failed")
+            vocals, bg = await asyncio.to_thread(separate, original, folder / "separated", "cpu")
+        marker.write_text(fingerprint, encoding="utf-8")
+
+    if not segments:
+        report("transcribing", 0.30)
+        segments = await asyncio.to_thread(transcribe, vocals, "medium", "cuda" if device == "cuda" else "cpu")
+        report("translating", 0.47)
+        translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments])
+        for s, kh in zip(segments, translations): s["khmer"] = kh
+        if save_segments: segments=save_segments(segments)
+        if job.get("mode") != "auto":
+            return {"review_required": True, "segments": segments}
+    if segments and any(not s.get("khmer", "").strip() for s in segments) and all(s.get("chinese", "").strip() for s in segments):
+        report("translating", .47)
+        translations=await asyncio.to_thread(translate,[s["chinese"] for s in segments])
+        for s,kh in zip(segments,translations): s["khmer"]=s.get("khmer") or kh
+        return {"review_required":True,"segments":segments}
+    if not segments and job.get("mode")!="auto":
+        return {"review_required":True,"segments":[]}
+    if job.get("mode") != "auto" and any(not s.get("approved") for s in segments):
+        return {"review_required": True, "segments": segments}
+    if any(not s.get("khmer", "").strip() for s in segments):
+        raise ValueError("Untranslated segments must be reviewed before rendering")
+    source_duration=duration(job["source_path"])
+    if any(s["start"]<0 or s["end"]>source_duration+.02 or s["end"]<=s["start"] for s in segments):
+        raise ValueError("Subtitle timing falls outside the video")
+    clips = []
+    for i, s in enumerate(segments):
+        report("generating_voices", 0.50 + 0.30 * i / max(1, len(segments)))
+        key=hashlib.sha256(json.dumps([s["khmer"], VOICES[s.get("voice","male")]], sort_keys=True).encode()).hexdigest()
+        wav = folder / "voices" / f"{key}.wav"
+        if not valid_audio(wav):
+            await speak(s["khmer"], wav, s.get("voice", "male"))
+        synced = folder / "aligned" / f"{i:06d}.wav"
+        await asyncio.to_thread(normalize_segment, wav, synced, s["end"] - s["start"])
+        clips.append((synced, s["start"]))
+    report("mixing", 0.83)
+    mixed = folder / "mixed.wav"
+    await asyncio.to_thread(mix_timeline, bg, clips, mixed, float(job.get("bg_volume", 0.55)), bool(job.get("ducking")))
+    report("rendering", 0.92)
+    subtitle_file=None
+    if job.get("subtitle_mode","khmer")=="khmer" and segments:
+        subtitle_file=folder/"khmer.srt"
+        subtitle_file.write_text(export_srt(segments),encoding="utf-8")
+    final = await asyncio.to_thread(render, job["source_path"], mixed, job["output_path"], job.get("watermark"), job.get("wm_opacity",1), job.get("wm_x",.95), job.get("wm_y",.05), job.get("wm_scale",.15), subtitle_file)
+    # Completion is committed by the scheduler after atomic publication.
+    return {"output": final}

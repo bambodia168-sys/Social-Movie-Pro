@@ -1,0 +1,52 @@
+# Development
+
+## Requirements
+
+- Node.js 22+
+- Python 3.11 recommended (Python 3.10+)
+- FFmpeg and FFprobe available on PATH
+- On first AI use: downloaded Whisper / NLLB / Demucs weights
+- Network for Edge TTS (no paid tokens, but not offline)
+
+## Setup
+
+```bash
+npm install
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r backend/requirements.txt
+npm run dev
+```
+
+On Windows activate using `.venv\\Scripts\\Activate.ps1` and use `python`.
+
+## Tests
+
+```bash
+PYTHONPATH=backend python -m pytest -q backend/tests
+npm run build:ui
+```
+
+## Packaging
+
+Compile the Python backend with `bash scripts/build-backend.sh` (macOS) or `./scripts/build-backend.ps1` (Windows PowerShell), then run `npm run build:mac` or `npm run build:win`.
+
+The distribution pipeline still requires compatible FFmpeg/FFprobe binaries placed in platform-specific `bin` directories, app icons, signing/notarization setup, and clean-machine validation. Never assume installers are production-ready from compilation alone.
+
+## Local smoke tests (without downloading AI weights)
+```bash
+SMP_LOCAL_TOKEN=test SMP_HOME=$(mktemp -d) PYTHONPATH=backend python -m unittest discover -s backend/tests -p test_workflow.py -v
+```
+Requires FastAPI and FFmpeg. The 50-job test uses a mocked AI pipeline; the media test uses generated video and audio and real FFmpeg. This does not exercise real model inference. 
+
+### Native installer preflight
+
+Use a trusted ZIP containing root-level `ffmpeg`, `ffprobe` (add `.exe` on Windows) and `THIRD_PARTY_NOTICES.txt`. Confirm redistribution permissions and include all applicable notices/source obligations before distribution. Stage with:
+
+```bash
+python scripts/stage-media.py /path/to/approved-media.zip EXPECTED_SHA256
+```
+
+The staging script verifies the archive SHA-256 and extracts only the expected files. The installer script checks that the PyInstaller engine and both executable tools exist and runs each media tool with `-version`. It builds only for the current native architecture. Run the macOS build separately on an Apple Silicon Mac and Intel Mac; the resulting two DMGs are not a universal binary. A true universal bundle still requires native dependency compatibility and validation. No external binaries or model weights are included in the source repository.
+
+Manual GitHub installer workflows require the approved media archive URL and SHA-256 per target; use only trusted redistributable assets. These are not credentials. Do not supply private URL tokens. Signing, notarization and clean-machine smoke tests remain mandatory before public release.

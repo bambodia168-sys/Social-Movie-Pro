@@ -1,0 +1,51 @@
+name: macOS installers
+on:
+  workflow_dispatch:
+    inputs:
+      arm64_url:
+        description: HTTPS URL for approved Apple Silicon ZIP
+        required: true
+        type: string
+      arm64_sha256:
+        description: SHA-256 of arm64 ZIP
+        required: true
+        type: string
+      x64_url:
+        description: HTTPS URL for approved Intel ZIP
+        required: true
+        type: string
+      x64_sha256:
+        description: SHA-256 of x64 ZIP
+        required: true
+        type: string
+jobs:
+  macos:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python scripts/stage-media.py "$MEDIA_URL" "$MEDIA_SHA256"
+        env:
+          MEDIA_URL: ${{ inputs[format('{0}_url', matrix.arch)] }}
+          MEDIA_SHA256: ${{ inputs[format('{0}_sha256', matrix.arch)] }}
+      - run: bash scripts/build-backend.sh
+      - run: npm install
+      - run: npm run build:mac
+        env:
+          SMP_EXPECTED_ARCH: ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: social-movie-pro-mac-${{ matrix.arch }}
+          path: dist-installers/*.dmg

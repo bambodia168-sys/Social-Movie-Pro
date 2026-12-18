@@ -1,0 +1,22 @@
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const target = process.argv[2];
+const platform = process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : '';
+const arch = process.arch;
+function fail(message) { console.error(message); process.exit(1); }
+if (!platform || target !== platform || !['x64','arm64'].includes(arch) || (platform === 'win' && arch !== 'x64'))
+  fail('Build on a native Windows x64 or macOS x64/arm64 host; cross-architecture Python engines are unsupported.');
+if (process.env.SMP_EXPECTED_ARCH && process.env.SMP_EXPECTED_ARCH !== arch) fail('Runner architecture does not match target.');
+const suffix = platform === 'win' ? '.exe' : '';
+const dir = path.join(root, 'bin', platform, arch);
+for (const file of [path.join(root,'dist-backend','backend-engine'+suffix), path.join(dir,'THIRD_PARTY_NOTICES.txt'), ...['ffmpeg','ffprobe'].map(n=>path.join(dir,n+suffix))])
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile() || !fs.statSync(file).size) fail('Missing packaging resource: '+file+'; see docs/DEVELOPMENT.md');
+for (const name of ['ffmpeg','ffprobe']) {
+  const result=spawnSync(path.join(dir,name+suffix),['-version'],{stdio:'inherit', timeout:15000, windowsHide:true});
+  if(result.error || result.status!==0)fail(name+' failed native executable validation.');
+}
+const builder = require.resolve('electron-builder/cli.js');
+const result=spawnSync(process.execPath,[builder,'--'+platform,platform==='win'?'nsis':'dmg','--'+arch],{cwd:root,stdio:'inherit',windowsHide:true});
+if(result.error || result.status!==0)fail('electron-builder failed.');

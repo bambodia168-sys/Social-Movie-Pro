@@ -1,0 +1,72 @@
+import os
+import tempfile
+import unittest
+import asyncio
+from pathlib import Path
+from unittest.mock import patch
+from subprocess import run
+from subtitles import parse_srt, export_srt
+from voices import VOICES
+from pipeline import render, probe
+from audio_sync import mix_timeline
+from quality import validate_output
+
+class TestWorkflow(unittest.TestCase):
+    def test_srt_roundtrip(self):
+        text="1\n00:00:01,250 --> 00:00:02,000\nសួស្តី\n"
+        rows=parse_srt(text)
+        self.assertEqual(rows[0]["start"],1.25)
+        self.assertEqual(export_srt([dict(rows[0],khmer=rows[0]["text"])]).strip(),text.strip())
+    def test_bad_srt(self):
+        with self.assertRaises(ValueError): parse_srt("1\n00:00:02,000 --> 00:00:01,000\nx")
+    def test_presets(self):
+        self.assertEqual(len(VOICES),16)
+        self.assertEqual(len({v["id"] for v in VOICES.values()}),16)
+    def test_real_render(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d); source=d/"source.mp4"; wav=d/"voice.wav"; output=d/"output.mp4"
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=160x128:r=25:d=2","-f","lavfi","-i","sine=f=440:d=2","-c:v","libx264","-c:a","aac","-shortest",str(source)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","sine=f=880:d=1",str(wav)],check=True)
+            old=source.read_bytes()
+            render(source,wav,output)
+            self.assertEqual(old,source.read_bytes())
+            self.assertTrue(output.with_suffix(".qc.json").exists())
+            validate_output(source,output,probe)
+            with self.assertRaises(FileExistsError): render(source,wav,output)
+    def test_subtitles_and_watermark(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d); source=d/"source.mp4"; wav=d/"voice.wav"; output=d/"output.mp4"; logo=d/"logo.png"; srt=d/"khmer.srt"
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=160x128:r=25:d=2","-f","lavfi","-i","sine=f=440:d=2","-c:v","libx264","-c:a","aac","-shortest",str(source)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","sine=f=880:d=2",str(wav)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=red:s=32x32","-frames:v","1","-threads","1",str(logo)],check=True)
+            srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nសួស្តី\n",encoding="utf-8")
+            render(source,wav,output,logo,.7,.5,.5,.2,srt)
+            self.assertIn("subtitle",{v["codec_type"] for v in probe(output)["streams"]})
+    def test_ducking(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d); bg=d/"bg.wav"; clip=d/"clip.wav"; out=d/"out.wav"
+            for name,seconds in [(bg,3),(clip,1)]:
+                run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"sine=f=440:d={seconds}","-ac","2",str(name)],check=True)
+            mix_timeline(bg,[(clip,.25)],out,.55,True)
+            from audio_sync import duration
+            self.assertAlmostEqual(duration(out),3,delta=.1)
+    def test_batch_50(self):
+        import database
+        import server
+        with tempfile.TemporaryDirectory() as folder, patch.object(database,"DATABASE",Path(folder)/"test.db"):
+            database.init()
+            with database.connection() as db:
+                db.execute("INSERT INTO projects (id,name,source_dir,output_dir) VALUES ('p','test','','')")
+                for i in range(50):
+                    db.execute("INSERT INTO jobs (id,project_id,episode,source_path,mode,consent) VALUES (?,?,?,?,?,?)",(str(i),'p',i,'fake.mp4','auto',1))
+            async def fake(job, segments, report, save):
+                report("rendering",.95)
+                return {"output":"fake"}
+            async def test():
+                with patch.object(server,"process_job",fake):
+                    await server.queue_loop()
+            asyncio.run(test())
+            with database.connection() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE status='completed'").fetchone()[0],50)
+
+if __name__=="__main__": unittest.main()

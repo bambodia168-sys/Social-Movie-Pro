@@ -1,0 +1,12 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+:root { color-scheme: dark; }
+body { margin:0; background:#0b1120; color:#e5edf9; font-family:'Kantumruy Pro',Inter,system-ui,sans-serif; }
+button,input,textarea,select { font:inherit; }
+button { cursor:pointer; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+.panel { background:#172033; border:1px solid #2b3950; border-radius:14px; padding:16px; }
+.action { background:#6366f1; color:white; padding:9px 15px; border-radius:10px; font-weight:600; }
+.secondary { background:#283650; padding:9px 13px; border-radius:9px; }
+.field { background:#0e1728; border:1px solid #34425c; border-radius:8px; padding:8px; width:100%; min-width:0; }

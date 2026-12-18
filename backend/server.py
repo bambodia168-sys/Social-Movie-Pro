@@ -1,0 +1,414 @@
+"""Local-only API. A random Electron-issued token protects mutating routes."""
+import asyncio
+import os
+import uuid
+import secrets
+import mimetypes
+from subtitles import parse_srt, export_srt
+from pathlib import Path
+from fastapi import FastAPI, Header, HTTPException, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from database import init, connection
+from episode_detector import scan, episode_number
+from pipeline import probe, process_job, VOICES, speak
+from config import PROJECTS, ROOT
+from model_manager import CATALOG, list_models, install, state as model_state
+
+app = FastAPI(title="Social Movie Pro", version="0.1.0")
+TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
+if not TOKEN:
+    raise RuntimeError("SMP_LOCAL_TOKEN is required")
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "app://.", "null"], allow_methods=["*"], allow_headers=["*"])
+active = set()
+subscribers = set()
+queue_state = {"paused": False, "worker": None}
+cancel_requested=set()
+class JobCancelled(Exception): pass
+
+
+
+class ImportRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=150)
+    folder: str | None = None
+    files: list[str] = Field(default_factory=list, max_length=2000)
+    mode: str = "review"
+    consent: bool = False
+    output_folder: str | None = None
+
+class SegmentPatch(BaseModel):
+    id: str
+    khmer: str | None = None
+    speaker: str | None = None
+    voice: str | None = None
+    approved: bool | None = None
+    start: float | None = Field(default=None, ge=0)
+    end: float | None = Field(default=None, gt=0)
+
+def auth(authorization):
+    if not secrets.compare_digest(authorization or "", f"Bearer {TOKEN}"): raise HTTPException(401, "Invalid local authorization")
+
+def announce(job_id, stage, progress):
+    with connection() as db:
+        db.execute("UPDATE jobs SET stage=?, progress=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (stage, progress, "completed" if stage == "completed" else "running", job_id))
+    for q in list(subscribers):
+        try: q.put_nowait({"job_id": job_id, "stage": stage, "progress": progress})
+        except asyncio.QueueFull: pass
+
+@app.on_event("startup")
+def startup():
+    init()
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.1.0"}
+
+@app.get("/media/preview/{job_id}")
+def media_preview(job_id: str, token: str):
+    auth(f"Bearer {token}")
+    with connection() as db:
+        row = db.execute("SELECT source_path FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None: raise HTTPException(404, "Episode not found")
+    path = Path(row["source_path"])
+    if not path.is_file(): raise HTTPException(404, "Source video missing")
+    return FileResponse(path, media_type=mimetypes.guess_type(path)[0] or "application/octet-stream", headers={"Cache-Control":"no-store"})
+
+@app.get("/models")
+def models(authorization: str | None=Header(None)):
+    auth(authorization)
+    return list_models()
+
+@app.post("/models/{key}/download")
+async def download_model(key: str, consent: bool=False, authorization: str | None=Header(None)):
+    auth(authorization)
+    if not consent or key not in CATALOG: raise HTTPException(400,"Valid model and explicit consent required")
+    if active or queue_state["worker"] is not None or any(v.get("status")=="downloading" for v in model_state.values()): raise HTTPException(409,"Wait for the current AI operation")
+    model_state[key]={"status":"downloading"}
+    asyncio.create_task(install(key))
+    return {"status":"downloading"}
+
+@app.get("/voices")
+def voices(authorization: str | None = Header(None)):
+    auth(authorization)
+    return VOICES
+
+@app.get("/projects")
+def projects(authorization: str | None = Header(None)):
+    auth(authorization)
+    with connection() as db:
+        return [dict(row) for row in db.execute("SELECT * FROM projects ORDER BY created_at DESC")]
+
+@app.post("/batch/import")
+def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
+    auth(authorization)
+    if req.mode not in {"review","auto"}: raise HTTPException(400,"Invalid processing mode")
+    if not req.consent: raise HTTPException(400,"Acknowledge model licensing and online speech processing first")
+    try:
+        items = scan(req.folder) if req.folder else [
+            {"path":str(Path(v).resolve()),"name":Path(v).name,"episode":episode_number(Path(v).stem)} for v in req.files
+        ]
+    except ValueError as exc: raise HTTPException(400,str(exc))
+    if not items: raise HTTPException(400, "No supported video files found")
+    pid = str(uuid.uuid4())
+    target = Path(req.output_folder).expanduser().resolve() if req.output_folder else PROJECTS / pid
+    target = target / ("SMP_" + pid[:8])
+    target.mkdir(parents=True, exist_ok=False)
+    warnings=[]
+    seen=set()
+    valid=[]
+    for item in items:
+        path=Path(item["path"])
+        if path in seen: continue
+        seen.add(path)
+        try:
+            if not path.is_file() or path.suffix.lower() not in {".mp4",".mov",".mkv",".avi",".webm",".m4v"}: raise ValueError("Unsupported file")
+            streams=probe(path).get("streams",[])
+            if not {"video","audio"} <= {x.get("codec_type") for x in streams}: raise ValueError("Missing video or audio")
+            valid.append(item)
+        except Exception as exc: warnings.append(f"{path.name}: invalid media ({type(exc).__name__})")
+    if not valid:
+        target.rmdir()
+        raise HTTPException(400,"No valid video/audio files")
+    counts={}
+    for item in valid:
+        ep=item["episode"]
+        if ep is not None: counts[ep]=counts.get(ep,0)+1
+    warnings += [f"Duplicate episode {ep}" for ep,n in counts.items() if n>1]
+    with connection() as db:
+        db.execute("INSERT INTO projects (id,name,source_dir,output_dir) VALUES (?,?,?,?)", (pid, req.name, str(Path(req.folder).resolve()) if req.folder else "", str(target)))
+        for i,item in enumerate(valid):
+            jid = str(uuid.uuid4())
+            destination = target / f"{i+1:04d}_{Path(item['name']).stem}_KH.mp4"
+            db.execute("INSERT INTO jobs (id,project_id,episode,source_path,output_path,mode,consent) VALUES (?,?,?,?,?,?,?)", (jid,pid,item["episode"],item["path"],str(destination),req.mode,int(req.consent)))
+    return {"project_id":pid,"count":len(valid),"episodes":valid,"warnings":warnings}
+
+@app.get("/batch/jobs")
+def jobs(project_id: str | None = None, authorization: str | None = Header(None)):
+    auth(authorization)
+    with connection() as db:
+        if project_id:
+            rows = db.execute("SELECT * FROM jobs WHERE project_id=? ORDER BY episode, created_at", (project_id,))
+        else:
+            rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 2000")
+        return [dict(row) for row in rows]
+
+@app.get("/subtitles/{job_id}")
+def subtitles(job_id: str, authorization: str | None = Header(None)):
+    auth(authorization)
+    with connection() as db:
+        return [dict(x) for x in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start", (job_id,))]
+
+@app.patch("/subtitles/{job_id}")
+def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: str | None = Header(None)):
+    auth(authorization)
+    with connection() as db:
+        if job_id in active: raise HTTPException(409,"Cannot edit running episode")
+        job=db.execute("SELECT status FROM jobs WHERE id=?",(job_id,)).fetchone()
+        if not job or job["status"]=="completed": raise HTTPException(409,"Episode is missing or completed")
+        for item in changes:
+            fields = item.model_dump(exclude_none=True, exclude={"id"})
+            if not fields: continue
+            if "voice" in fields and fields["voice"] not in VOICES: raise HTTPException(400, "Unknown voice")
+            if "approved" in fields: fields["approved"] = int(fields["approved"])
+            previous=db.execute("SELECT * FROM segments WHERE id=? AND job_id=?",(item.id,job_id)).fetchone()
+            if previous is None: raise HTTPException(404,"Segment missing")
+            if fields.get("end",previous["end"]) <= fields.get("start",previous["start"]): raise HTTPException(400,"Invalid timeline")
+            if any(k in fields for k in ("khmer","voice","speaker","start","end")) and "approved" not in fields: fields["approved"]=0
+            if "speaker" in fields and "voice" not in fields:
+                cast=db.execute("SELECT c.voice FROM cast c JOIN jobs j ON j.project_id=c.project_id WHERE j.id=? AND c.speaker=?",(job_id,fields["speaker"])).fetchone()
+                if cast: fields["voice"]=cast["voice"]
+            sql = ", ".join(f"{key}=?" for key in fields)
+            db.execute(f"UPDATE segments SET {sql} WHERE id=? AND job_id=?", (*fields.values(), item.id, job_id))
+    return {"updated": len(changes)}
+
+async def execute(jid):
+    try:
+        with connection() as db:
+            row = db.execute("SELECT j.*, p.output_dir FROM jobs j JOIN projects p ON p.id=j.project_id WHERE j.id=?", (jid,)).fetchone()
+            if not row: return
+            job = dict(row)
+            segments = [dict(x) for x in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start", (jid,))]
+        def persist_segments(rows):
+            with connection() as db:
+                for s in rows:
+                    memory=db.execute("SELECT khmer FROM translation_memory WHERE project_id=? AND chinese=?",(job["project_id"],s["chinese"])).fetchone()
+                    if memory: s["khmer"]=memory["khmer"]
+                    db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer) VALUES (?,?,?,?,?,?)", (str(uuid.uuid4()),jid,s["start"],s["end"],s["chinese"],s["khmer"]))
+                return [dict(x) for x in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start",(jid,))]
+        def report(stage,progress):
+            if jid in cancel_requested: raise JobCancelled()
+            announce(jid,stage,progress)
+        result = await process_job(job, segments, report, persist_segments)
+        with connection() as db:
+            if result.get("review_required"):
+                for segment in result.get("segments",[]):
+                    if segment.get("id"): db.execute("UPDATE segments SET khmer=? WHERE id=? AND job_id=?",(segment["khmer"],segment["id"],jid))
+                db.execute("UPDATE jobs SET status='awaiting_review',stage='awaiting_review',progress=0.5 WHERE id=?",(jid,))
+            else:
+                db.execute("UPDATE jobs SET status='completed',stage='completed',progress=1 WHERE id=?",(jid,))
+    except JobCancelled:
+        with connection() as db: db.execute("UPDATE jobs SET status='cancelled',stage='cancelled' WHERE id=?",(jid,))
+    except asyncio.CancelledError:
+        with connection() as db: db.execute("UPDATE jobs SET status='interrupted', stage='interrupted' WHERE id=?", (jid,))
+        raise
+    except Exception as exc:
+        with connection() as db: db.execute("UPDATE jobs SET status='failed', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (str(exc)[:1500], jid))
+    finally:
+        active.discard(jid)
+        cancel_requested.discard(jid)
+
+
+@app.get("/batch/status")
+def batch_status(authorization: str | None = Header(None)):
+    auth(authorization)
+    running = queue_state["worker"] is not None and not queue_state["worker"].done()
+    return {"running": running, "paused": queue_state["paused"], "active_jobs": list(active)}
+
+async def queue_loop():
+    try:
+        while not queue_state["paused"]:
+            with connection() as db:
+                row = db.execute(
+                    """SELECT j.id FROM jobs j
+                       WHERE j.status IN ('pending','interrupted','ready')
+                       ORDER BY j.created_at, j.episode LIMIT 1"""
+                ).fetchone()
+            if row is None:
+                break
+            job_id = row["id"]
+            with connection() as db:
+                db.execute("UPDATE jobs SET status='running', error=NULL WHERE id=?", (job_id,))
+            active.add(job_id)
+            await execute(job_id)
+    finally:
+        queue_state["worker"] = None
+
+@app.post("/batch/start")
+async def start_queue(authorization: str | None = Header(None)):
+    auth(authorization)
+    if active or any(v.get("status")=="downloading" for v in model_state.values()):
+        raise HTTPException(409, "An AI operation is already processing")
+    if queue_state["worker"] is not None and not queue_state["worker"].done():
+        raise HTTPException(409, "Batch queue already running")
+    queue_state["paused"] = False
+    queue_state["worker"] = asyncio.create_task(queue_loop())
+    return {"status": "started"}
+
+@app.post("/batch/pause")
+def pause_queue(authorization: str | None = Header(None)):
+    auth(authorization)
+    queue_state["paused"] = True
+    return {"status": "pausing_after_current_episode"}
+
+@app.post("/batch/resume")
+async def resume_queue(authorization: str | None = Header(None)):
+    return await start_queue(authorization)
+
+@app.post("/batch/start/{job_id}")
+async def start_job(job_id: str, authorization: str | None = Header(None)):
+    auth(authorization)
+    if active or queue_state["worker"] is not None or any(v.get("status")=="downloading" for v in model_state.values()): raise HTTPException(409, "Another AI job is already active")
+    with connection() as db:
+        row = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row: raise HTTPException(404, "Job not found")
+        if row["status"] == "completed": raise HTTPException(409, "Already completed")
+        db.execute("UPDATE jobs SET status='running',error=NULL WHERE id=?", (job_id,))
+    active.add(job_id)
+    asyncio.create_task(execute(job_id))
+    return {"job_id": job_id, "status": "running"}
+
+@app.post("/batch/retry/{job_id}")
+async def retry(job_id: str, authorization: str | None = Header(None)):
+    return await start_job(job_id, authorization)
+
+class RenderSettings(BaseModel):
+    bg_volume: float = Field(ge=0,le=1)
+    watermark: str | None = None
+    wm_x: float = Field(default=.95,ge=0,le=1)
+    wm_y: float = Field(default=.05,ge=0,le=1)
+    wm_scale: float = Field(default=.15,ge=.01,le=1)
+    wm_opacity: float = Field(default=1,ge=0,le=1)
+    subtitle_mode: str = "khmer"
+    ducking: bool=False
+
+@app.patch("/jobs/{job_id}/settings")
+def set_settings(job_id: str, settings: RenderSettings, authorization: str | None=Header(None)):
+    auth(authorization)
+    if job_id in active: raise HTTPException(409,"Episode running")
+    if settings.watermark:
+        p=Path(settings.watermark)
+        if not p.is_file() or p.suffix.lower() not in {".png",".jpg",".jpeg",".webp"}: raise HTTPException(400,"Invalid logo")
+    if settings.subtitle_mode not in {"khmer","none"}: raise HTTPException(400,"Invalid subtitle mode")
+    fields=settings.model_dump()
+    with connection() as db:
+        cursor=db.execute("UPDATE jobs SET "+", ".join(f"{k}=?" for k in fields)+" WHERE id=?",(*fields.values(),job_id))
+        if not cursor.rowcount: raise HTTPException(404,"Episode not found")
+    return fields
+
+@app.post("/batch/approve/{job_id}")
+def approve_job(job_id: str, authorization: str | None=Header(None)):
+    auth(authorization)
+    if job_id in active: raise HTTPException(409,"Episode running")
+    with connection() as db:
+        job=db.execute("SELECT status FROM jobs WHERE id=?",(job_id,)).fetchone()
+        if not job or job["status"] not in ("awaiting_review","failed","ready"): raise HTTPException(409,"Episode is not awaiting review")
+        rows=db.execute("SELECT * FROM segments WHERE job_id=?",(job_id,)).fetchall()
+        if not rows or any(not r["khmer"].strip() for r in rows): raise HTTPException(400,"Missing translated dialogue")
+        project_id=db.execute("SELECT project_id FROM jobs WHERE id=?",(job_id,)).fetchone()[0]
+        for row in rows:
+            if row["chinese"].strip(): db.execute("INSERT INTO translation_memory VALUES (?,?,?) ON CONFLICT(project_id,chinese) DO UPDATE SET khmer=excluded.khmer",(project_id,row["chinese"],row["khmer"]))
+        db.execute("UPDATE segments SET approved=1 WHERE job_id=?",(job_id,))
+        db.execute("UPDATE jobs SET status='ready',stage='ready' WHERE id=?",(job_id,))
+    return {"status":"ready"}
+
+@app.post("/batch/cancel/{job_id}")
+async def cancel_job(job_id: str, authorization: str | None=Header(None)):
+    auth(authorization)
+    if job_id in active:
+        cancel_requested.add(job_id)
+        return {"status":"cancelling_at_next_stage"}
+    with connection() as db:
+        cursor=db.execute("UPDATE jobs SET status='cancelled',stage='cancelled' WHERE id=? AND status!='completed'",(job_id,))
+        if not cursor.rowcount: raise HTTPException(409,"Cannot cancel episode")
+    return {"status":"cancelled"}
+
+class CastEntry(BaseModel):
+    speaker: str=Field(min_length=1,max_length=100)
+    voice: str
+
+@app.get("/projects/{project_id}/cast")
+def get_cast(project_id: str, authorization: str|None=Header(None)):
+    auth(authorization)
+    with connection() as db:
+        return [dict(r) for r in db.execute("SELECT speaker,voice FROM cast WHERE project_id=? ORDER BY speaker",(project_id,))]
+
+@app.put("/projects/{project_id}/cast")
+def set_cast(project_id: str, entry: CastEntry, authorization: str|None=Header(None)):
+    auth(authorization)
+    if entry.voice not in VOICES: raise HTTPException(400,"Unknown voice")
+    with connection() as db:
+        if not db.execute("SELECT 1 FROM projects WHERE id=?",(project_id,)).fetchone(): raise HTTPException(404,"Project missing")
+        db.execute("INSERT INTO cast VALUES (?,?,?) ON CONFLICT(project_id,speaker) DO UPDATE SET voice=excluded.voice",(project_id,entry.speaker,entry.voice))
+        # Apply only to unapproved segments of inactive jobs; never replace locked approvals.
+        db.execute("""UPDATE segments SET voice=? WHERE speaker=? AND approved=0 AND job_id IN
+            (SELECT id FROM jobs WHERE project_id=? AND status NOT IN ('running','completed'))""",(entry.voice,entry.speaker,project_id))
+    return entry.model_dump()
+
+@app.get("/projects/{project_id}/translation-memory")
+def get_memory(project_id: str, authorization: str|None=Header(None)):
+    auth(authorization)
+    with connection() as db:
+        return [dict(r) for r in db.execute("SELECT chinese,khmer FROM translation_memory WHERE project_id=?",(project_id,))]
+
+class SrtImport(BaseModel):
+    text: str = Field(max_length=2_000_000)
+    language: str = "khmer"
+
+@app.post("/subtitles/{job_id}/import")
+def import_subtitles(job_id: str, payload: SrtImport, authorization: str | None=Header(None)):
+    auth(authorization)
+    if job_id in active: raise HTTPException(409,"Episode running")
+    if payload.language not in ("khmer","chinese"): raise HTTPException(400,"Invalid language")
+    try: rows=parse_srt(payload.text)
+    except ValueError as exc: raise HTTPException(400,str(exc))
+    with connection() as db:
+        if not db.execute("SELECT 1 FROM jobs WHERE id=?",(job_id,)).fetchone(): raise HTTPException(404,"Episode not found")
+        if db.execute("SELECT 1 FROM segments WHERE job_id=?",(job_id,)).fetchone(): raise HTTPException(409,"Import only into an empty episode to protect edits")
+        for r in rows:
+            db.execute(f"INSERT INTO segments (id,job_id,start,end,{payload.language}) VALUES (?,?,?,?,?)",(str(uuid.uuid4()),job_id,r["start"],r["end"],r["text"]))
+        db.execute("UPDATE jobs SET status='awaiting_review',stage='awaiting_review' WHERE id=?",(job_id,))
+    return {"count":len(rows)}
+
+@app.get("/subtitles/{job_id}/export")
+def export_subtitles(job_id: str, language: str="khmer", authorization: str | None=Header(None)):
+    auth(authorization)
+    if language not in ("khmer","chinese"): raise HTTPException(400,"Invalid language")
+    return {"text":export_srt(subtitles(job_id,authorization),language)}
+
+class VoicePreview(BaseModel):
+    text: str=Field(min_length=1,max_length=500)
+    voice: str
+    consent: bool=False
+
+@app.post("/voices/preview")
+async def preview_voice(payload: VoicePreview, authorization: str | None=Header(None)):
+    auth(authorization)
+    if not payload.consent or payload.voice not in VOICES: raise HTTPException(400,"Consent and valid voice required")
+    target=ROOT/"previews"/(str(uuid.uuid4())+".wav")
+    await speak(payload.text,target,payload.voice)
+    import base64
+    try: return {"audio":"data:audio/wav;base64,"+base64.b64encode(target.read_bytes()).decode()}
+    finally: target.unlink(missing_ok=True)
+
+@app.websocket("/ws/progress")
+async def progress_ws(ws: WebSocket):
+    if ws.query_params.get("token") != TOKEN:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    q = asyncio.Queue(maxsize=100)
+    subscribers.add(q)
+    try:
+        while True: await ws.send_json(await q.get())
+    finally: subscribers.discard(q)

@@ -1,0 +1,25 @@
+node_modules/
+dist/
+dist-backend/
+dist-installers/
+build/
+*.spec.bak
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+.env
+*.sqlite3
+*.mp4
+*.wav
+*.mp3
+*.safetensors
+*.bin
+*.dmg
+*.exe
+models/
+cache/
+.DS_Store
+
+# Locally supplied native media binaries
+/bin/*/*/
