@@ -22,6 +22,9 @@ def available_slot(segments, index, video_duration):
     row = segments[index]
     start, end = row["start"], row["end"]
     # Preserve existing intentional overlaps; never extend into another line.
+    if any(i != index and other["start"] <= end and other["end"] > end
+           for i, other in enumerate(segments)):
+        return end - start
     next_start = min((other["start"] for i, other in enumerate(segments)
                       if i != index and other["start"] >= start), default=video_duration)
     return max(end-start, min(video_duration, next_start, end+MAX_GAP_EXTENSION)-start)

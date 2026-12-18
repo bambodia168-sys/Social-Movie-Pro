@@ -14,6 +14,7 @@ def test_gap_limits_and_overlap():
     assert audio_sync.available_slot(rows,1,4)==2
     assert audio_sync.available_slot([{"start":0,"end":1},{"start":.5,"end":2}],0,3)==1
     assert audio_sync.available_slot([{"start":0,"end":.5}],0,30)==2.5
+    assert audio_sync.available_slot([{"start":0,"end":3},{"start":1,"end":2}],1,5)==1
 
 @pytest.mark.parametrize("next_start,review", [(3.0,False),(.55,True)])
 def test_pipeline_648x(tmp_path,next_start,review):
