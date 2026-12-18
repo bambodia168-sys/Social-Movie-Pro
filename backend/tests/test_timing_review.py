@@ -41,7 +41,7 @@ def test_pipeline_648x(tmp_path,next_start,review):
             assert result["output"]=="out"
             mix.assert_called_once();render.assert_called_once()
             assert rows[0]["end"]==.5  # original timestamps stay unchanged
-            assert "00:00:02," in (tmp_path/"job/khmer.srt").read_text()
+            assert "00:00:02," in (tmp_path/"job/khmer.srt").read_text(encoding="utf-8")
 
 def test_review_persisted_and_queue_continues(tmp_path):
     with patch.object(database,"DATABASE",tmp_path/"test.db"):
