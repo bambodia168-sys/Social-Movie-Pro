@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-constraints=()
+pip_args=(-r backend/requirements.txt pyinstaller)
 if [[ "$(uname -s)" == Darwin && "$(uname -m)" == x86_64 ]]; then
-  constraints=(-c backend/constraints-intel-mac.txt)
+  pip_args+=(-c backend/constraints-intel-mac.txt)
 fi
-python3 -m pip install "${constraints[@]}" -r backend/requirements.txt pyinstaller
+python3 -m pip install "${pip_args[@]}"
 python3 -m PyInstaller --noconfirm --distpath build/pyinstaller --workpath build/pyinstaller-work backend-engine.spec
 rm -rf dist-backend
 mkdir -p dist-backend

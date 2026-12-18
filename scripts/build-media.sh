@@ -5,9 +5,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 version=7.1.6
 fingerprint=FCF986EA15E6E293A5644F10B4322F04D67658D8
 case "$(uname -s)" in
-  MINGW*|MSYS*) platform=win; arch=x64; suffix=.exe; flags=(--target-os=mingw32 --extra-ldflags=-static) ;;
-  Darwin) platform=mac; suffix=; flags=(); case "$(uname -m)" in arm64) arch=arm64;; x86_64) arch=x64;; *) exit 1;; esac ;;
-  Linux) platform=linux; arch=x64; suffix=; flags=() ;;
+  MINGW*|MSYS*) platform=win; arch=x64; suffix=.exe; ;;
+  Darwin) platform=mac; suffix=; case "$(uname -m)" in arm64) arch=arm64;; x86_64) arch=x64;; *) exit 1;; esac ;;
+  Linux) platform=linux; arch=x64; suffix=; ;;
   *) echo 'Unsupported build host'; exit 1 ;;
 esac
 if [[ -n "${SMP_EXPECTED_ARCH:-}" && "$SMP_EXPECTED_ARCH" != "$arch" ]]; then
@@ -29,7 +29,10 @@ grep -F "[GNUPG:] VALIDSIG $fingerprint " verify.txt
 tar -xf "$archive"
 cd "ffmpeg-$version"
 opts=(--disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-network --disable-shared --enable-static --disable-x86asm --enable-zlib)
-./configure "${opts[@]}" "${flags[@]}"
+if [[ "$platform" == win ]]; then
+  opts+=(--target-os=mingw32 --extra-ldflags=-static)
+fi
+./configure "${opts[@]}"
 make -j "${SMP_BUILD_JOBS:-3}"
 dest="$root/bin/$platform/$arch"
 mkdir -p "$dest"
@@ -42,7 +45,7 @@ cp "../$archive" "../$archive.asc" ../verify.txt "$dest/"
   echo "Upstream: https://ffmpeg.org/"
   echo "Upstream signed source and signature are included in this directory."
   echo "Source is unmodified. Configure arguments:"
-  printf '%s ' "${opts[@]}" "${flags[@]}"; echo
+  printf '%s ' "${opts[@]}"; echo
   echo "zlib is used for PNG; zlib is separately licensed."
 } > "$dest/THIRD_PARTY_NOTICES.txt"
 if [[ "$platform" == win ]]; then
