@@ -1,8 +1,14 @@
 name: Native installer candidates
 on:
   push:
-    branches: [build/native-installers]
+    branches: [build/native-installers, fix/macos-signatures]
   workflow_dispatch:
+    inputs:
+      sign_macos:
+        description: Sign and notarize macOS installers using repository secrets
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -91,7 +97,28 @@ jobs:
         run: bash scripts/build-backend.sh
       - run: python scripts/smoke-engine.py
       - run: npm install
-      - run: npm run build:${{ matrix.platform }}
+      - name: Build Windows or ad-hoc macOS candidate
+        if: runner.os != 'macOS' || inputs.sign_macos != true
+        run: npm run build:${{ matrix.platform }}
+      - name: Build macOS UI
+        if: runner.os == 'macOS' && inputs.sign_macos == true
+        run: npm run build:ui
+      - name: Sign and notarize macOS distribution
+        if: runner.os == 'macOS' && inputs.sign_macos == true
+        env:
+          SMP_MAC_SIGNING: developer-id
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          node scripts/package-desktop.cjs mac
+          dmg="$(find dist-installers -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > notary-result.json
+          python -c 'import json; assert json.load(open("notary-result.json"))["status"] == "Accepted"'
+          xcrun stapler staple "$dmg"
       - name: Install NSIS and test bundled resources
         if: runner.os == 'Windows'
         shell: pwsh
@@ -103,19 +130,18 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Installer exited $($p.ExitCode)" }
           python scripts/smoke-engine.py "$destination/resources"
           if ($LASTEXITCODE -ne 0) { throw "Installed engine smoke test failed" }
-      - name: Mount DMG and test bundled resources
+      - name: Verify mounted macOS bundle and launch actual studio
         if: runner.os == 'macOS'
+        env:
+          SMP_MAC_SIGNING: ${{ inputs.sign_macos == true && 'developer-id' || 'adhoc' }}
         run: |
-          mount="$(mktemp -d)"
-          trap 'hdiutil detach "$mount" || true; rmdir "$mount" || true' EXIT
           dmg="$(find dist-installers -maxdepth 1 -name '*.dmg' -print -quit)"
           test -n "$dmg"
-          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
-          python scripts/smoke-engine.py "$mount/Social Movie Pro.app/Contents/Resources"
-      - name: Upload unsigned installer candidate
+          bash scripts/verify-macos-installer.sh "$dmg" "$SMP_MAC_SIGNING"
+      - name: Upload tested installer candidate
         uses: actions/upload-artifact@v4
         with:
-          name: social-movie-pro-${{ matrix.platform }}-${{ matrix.arch }}-candidate
+          name: social-movie-pro-${{ matrix.platform }}-${{ matrix.arch }}-${{ runner.os == 'macOS' && inputs.sign_macos == true && 'notarized' || 'candidate' }}
           path: |
             dist-installers/*.exe
             dist-installers/*.dmg
