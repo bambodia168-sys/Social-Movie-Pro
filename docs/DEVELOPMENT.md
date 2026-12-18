@@ -38,3 +38,15 @@ The distribution pipeline still requires compatible FFmpeg/FFprobe binaries plac
 SMP_LOCAL_TOKEN=test SMP_HOME=$(mktemp -d) PYTHONPATH=backend python -m unittest discover -s backend/tests -p test_workflow.py -v
 ```
 Requires FastAPI and FFmpeg. The 50-job test uses a mocked AI pipeline; the media test uses generated video and audio and real FFmpeg. This does not exercise real model inference. 
+
+### Native installer preflight
+
+Use a trusted ZIP containing root-level `ffmpeg`, `ffprobe` (add `.exe` on Windows) and `THIRD_PARTY_NOTICES.txt`. Confirm redistribution permissions and include all applicable notices/source obligations before distribution. Stage with:
+
+```bash
+python scripts/stage-media.py /path/to/approved-media.zip EXPECTED_SHA256
+```
+
+The staging script verifies the archive SHA-256 and extracts only the expected files. The installer script checks that the PyInstaller engine and both executable tools exist and runs each media tool with `-version`. It builds only for the current native architecture. Run the macOS build separately on an Apple Silicon Mac and Intel Mac; the resulting two DMGs are not a universal binary. A true universal bundle still requires native dependency compatibility and validation. No external binaries or model weights are included in the source repository.
+
+Manual GitHub installer workflows require the approved media archive URL and SHA-256 per target; use only trusted redistributable assets. These are not credentials. Do not supply private URL tokens. Signing, notarization and clean-machine smoke tests remain mandatory before public release.

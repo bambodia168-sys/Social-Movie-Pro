@@ -20,3 +20,6 @@ venv/
 models/
 cache/
 .DS_Store
+
+# Locally supplied native media binaries
+/bin/*/*/

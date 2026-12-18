@@ -1,6 +1,15 @@
 name: Windows installer
 on:
   workflow_dispatch:
+    inputs:
+      media_url:
+        description: HTTPS URL for approved Windows x64 ZIP
+        required: true
+        type: string
+      media_sha256:
+        description: SHA-256 of approved ZIP
+        required: true
+        type: string
 jobs:
   windows:
     runs-on: windows-latest
@@ -12,6 +21,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: python scripts/stage-media.py "$env:MEDIA_URL" "$env:MEDIA_SHA256"
+        shell: pwsh
+        env:
+          MEDIA_URL: ${{ inputs.media_url }}
+          MEDIA_SHA256: ${{ inputs.media_sha256 }}
       - run: ./scripts/build-backend.ps1
         shell: pwsh
       - run: npm install

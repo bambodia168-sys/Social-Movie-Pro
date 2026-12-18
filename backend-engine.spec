@@ -9,5 +9,5 @@ for module in ['transformers', 'demucs']:
 a = Analysis(['backend/launcher.py'], pathex=['backend'], binaries=[], datas=datas,
     hiddenimports=hidden, hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[], noarchive=False)
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='backend-engine', console=False)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='backend-engine', console=True)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='backend-engine')
