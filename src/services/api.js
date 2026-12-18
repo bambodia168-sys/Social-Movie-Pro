@@ -8,6 +8,11 @@ export async function request(endpoint, options = {}) {
     ...options,
     headers: { Authorization: 'Bearer ' + backend.token, 'Content-Type': 'application/json', ...options.headers },
   });
-  if (!response.ok) throw new Error((await response.text()).slice(0, 500));
+  if (!response.ok) {
+    const body=await response.text();
+    let message=body;
+    try { const payload=JSON.parse(body); if(typeof payload.detail==='string')message=payload.detail; } catch {}
+    throw new Error(message.slice(0, 500));
+  }
   return response.json();
 }

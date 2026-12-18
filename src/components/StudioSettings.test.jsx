@@ -3,6 +3,7 @@ import React from 'react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import App from '../App.jsx';
+import {request} from '../services/api.js';
 
 vi.mock('../services/api.js',()=>({request:vi.fn(async path=>({
  '/batch/jobs':[], '/batch/status':{running:false,paused:false}, '/voices':{}, '/models':[],
@@ -15,9 +16,20 @@ beforeEach(()=>{
  HTMLDialogElement.prototype.close=function(){this.removeAttribute('open')};
  window.studio={invoke:vi.fn(async action=>action==='get-backend'?{defaultOutputFolder:'/output'}:null)};
 });
-afterEach(cleanup);
+afterEach(()=>{cleanup();vi.restoreAllMocks()});
 
 describe('studio settings',()=>{
+ it('disables queue controls during a standalone active job',async()=>{
+  const original=request.getMockImplementation();
+  request.mockImplementation(async path=>path==='/batch/status'?{running:false,busy:true,active_jobs:['j']}:path==='/batch/jobs'?[{id:'j',source_path:'episode.mp4',status:'failed',progress:.59}]:original(path));
+  try {
+   render(<App/>);
+   await screen.findByText('Backend connected');
+   expect(screen.getByRole('button',{name:'Start queue'}).disabled).toBe(true);
+   expect(screen.getByRole('button',{name:'Retry',exact:true}).disabled).toBe(true);
+   expect(screen.getByRole('button',{name:'Resume',exact:true}).disabled).toBe(true);
+  } finally {request.mockImplementation(original)}
+ });
  it('keeps settings closed, opens from import without consent, then closes and permits the file picker',async()=>{
   render(<App/>);
   await screen.findByText('Backend connected');

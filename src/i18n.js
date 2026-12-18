@@ -1,4 +1,6 @@
 export const kh = {
+'dialogue lines need timing review':'បន្ទាត់សន្ទនាត្រូវពិនិត្យពេលវេលា','Shorten the highlighted Khmer lines or adjust their timestamps, then process the episode again.':'កាត់បន្ថយអត្ថបទខ្មែរដែលបានសម្គាល់ ឬកែពេលវេលា រួចដំណើរការភាគនេះម្ដងទៀត។','Jump to first issue':'ទៅកាន់បញ្ហាដំបូង',
+'Review timing':'ពិនិត្យពេលវេលាសន្ទនា',
 'Settings':'ការកំណត់','Studio settings':'ការកំណត់ស្ទូឌីយោ','Close settings':'បិទការកំណត់','AI model and media permissions':'សិទ្ធិប្រើប្រាស់ម៉ូដែល AI និងមេឌៀ','System performance':'ដំណើរការប្រព័ន្ធ','Done':'រួចរាល់','Dismiss':'បិទ','Error details':'ព័ត៌មានលម្អិតអំពីកំហុស','Confirm AI model permissions in Settings to download models.':'បញ្ជាក់សិទ្ធិប្រើប្រាស់ម៉ូដែល AI ក្នុងការកំណត់ ដើម្បីទាញយកម៉ូដែល។',
 'Import video':'នាំចូលវីដេអូ','Output folder':'ថតឯកសារនាំចេញ','Change output folder':'ប្ដូរថតឯកសារនាំចេញ','Default project folder':'ថតគម្រោងលំនាំដើម','Use default':'ប្រើលំនាំដើម','Importing videos…':'កំពុងនាំចូលវីដេអូ…','Imported':'បាននាំចូល',
 'Dubbing Studio':'ស្ទូឌីយោបញ្ចូលសំឡេង','Batch Queue':'ជួររង់ចាំ','Model Manager':'គ្រប់គ្រងម៉ូដែល','AI Model Manager':'គ្រប់គ្រងម៉ូដែល AI',

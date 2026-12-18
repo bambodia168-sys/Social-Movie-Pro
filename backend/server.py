@@ -18,7 +18,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.2.2")
+app = FastAPI(title="Social Movie Pro", version="0.2.4")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -64,7 +64,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.2.2"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.2.4"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str):
@@ -250,12 +250,17 @@ async def execute(jid):
             announce(jid,stage,progress)
         result = await process_job(job, segments, report, persist_segments)
         with connection() as db:
+            db.execute("UPDATE segments SET timing_warning=NULL WHERE job_id=?", (jid,))
             if result.get("review_required"):
                 for segment in result.get("segments",[]):
                     if segment.get("id"): db.execute("UPDATE segments SET khmer=? WHERE id=? AND job_id=?",(segment["khmer"],segment["id"],jid))
-                db.execute("UPDATE jobs SET status='awaiting_review',stage='awaiting_review',progress=0.5 WHERE id=?",(jid,))
+                issues = result.get("timing_issues", [])
+                for issue in issues:
+                    db.execute("UPDATE segments SET timing_warning=? WHERE id=? AND job_id=?", (issue["message"], issue["id"], jid))
+                message = f"{len(issues)} dialogue line(s) need timing review. Open the episode and edit the highlighted lines, then process again." if issues else None
+                db.execute("UPDATE jobs SET status='awaiting_review',stage=?,progress=?,error=? WHERE id=?", ("timing_review" if issues else "awaiting_review", .80 if issues else .50, message, jid))
             else:
-                db.execute("UPDATE jobs SET status='completed',stage='completed',progress=1 WHERE id=?",(jid,))
+                db.execute("UPDATE jobs SET status='completed',stage='completed',progress=1,error=NULL WHERE id=?",(jid,))
     except JobCancelled:
         with connection() as db: db.execute("UPDATE jobs SET status='cancelled',stage='cancelled' WHERE id=?",(jid,))
     except asyncio.CancelledError:
@@ -272,7 +277,7 @@ async def execute(jid):
 def batch_status(authorization: str | None = Header(None)):
     auth(authorization)
     running = queue_state["worker"] is not None and not queue_state["worker"].done()
-    return {"running": running, "paused": queue_state["paused"], "active_jobs": list(active)}
+    return {"running": running, "busy": bool(running or active or models_busy()), "paused": queue_state["paused"], "active_jobs": list(active)}
 
 async def queue_loop(project_id=None):
     try:
