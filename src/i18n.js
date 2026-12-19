@@ -31,5 +31,7 @@ export const kh = {
 "Activate a Bambodia license to access protected updates.":"បើកដំណើរការអាជ្ញាបណ្ណ Bambodia ដើម្បីទទួលបានបច្ចុប្បន្នភាពដែលបានការពារ។",
 "License validated. No newer eligible release.":"បានផ្ទៀងផ្ទាត់អាជ្ញាបណ្ណ។ មិនមានកំណែថ្មីដែលអាចទាញយកបានទេ។",
 "An eligible update is available.":"មានកំណែថ្មីដែលអាចទាញយកបាន។",
-"License deactivated on this installation.":"បានបិទដំណើរការអាជ្ញាបណ្ណនៅលើឧបករណ៍នេះ។"
+"License deactivated on this installation.":"បានបិទដំណើរការអាជ្ញាបណ្ណនៅលើឧបករណ៍នេះ។",
+"Automatic installation is disabled. Only install a publisher-signed, approved release; checksum verification is not a publisher signature.":"ការដំឡើងដោយស្វ័យប្រវត្តិត្រូវបានបិទ។ ដំឡើងតែកំណែដែលបានអនុម័ត និងមានហត្ថលេខាឌីជីថលរបស់អ្នកបោះពុម្ពផ្សាយប៉ុណ្ណោះ។ ការផ្ទៀងផ្ទាត់ checksum មិនមែនជាហត្ថលេខាឌីជីថលទេ។",
+"ZIP checksum and installer structure verified. Publisher signing is not configured; automatic installation remains disabled.":"បានផ្ទៀងផ្ទាត់ checksum និងរចនាសម្ព័ន្ធឯកសារដំឡើង ZIP។ មិនទាន់កំណត់ហត្ថលេខាឌីជីថលរបស់អ្នកបោះពុម្ពផ្សាយទេ។ ការដំឡើងដោយស្វ័យប្រវត្តិនៅតែបិទ។"
 };

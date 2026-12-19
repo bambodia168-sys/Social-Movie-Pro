@@ -4,7 +4,8 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {randomBytes}=require('node:crypto');
 const {createClient,targetFor}=require('./bambodia-client.cjs');
-const {productId}=require('./bambodia-config.json');
+const {productId,publisherPins}=require('./bambodia-config.json');
+const {inspectPackage}=require('./bambodia-package.cjs');
 function registerBambodia(getWindow){
   const file=path.join(app.getPath('userData'),'bambodia-credentials.enc');
   function requireSecureStorage(){
@@ -25,7 +26,7 @@ function registerBambodia(getWindow){
       finally{await fs.rm(temp,{force:true})}
     }
   };
-  const client=createClient({productId,version:app.getVersion(),target:targetFor(process.platform,process.arch),storage});
+  const client=createClient({productId,version:app.getVersion(),target:targetFor(process.platform,process.arch),storage,inspectArchive:(archive,metadata)=>inspectPackage(archive,metadata,{stagingParent:app.getPath('userData'),pins:publisherPins})});
   function handle(name,fn){
     ipcMain.handle('bambodia-'+name,(event,payload)=>{
       const window=getWindow();

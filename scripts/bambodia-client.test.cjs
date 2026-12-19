@@ -8,7 +8,7 @@ const {createClient,targetFor,newer}=require('../electron/bambodia-client.cjs');
 const key='BAM-'+'A'.repeat(48),productId='123456789',version='0.3.7',target='windows-x64';
 const content=Buffer.from('test archive');
 const latest={artifact_id:'42',version:'0.3.8',target,format:'zip',size_bytes:content.length,sha256:createHash('sha256').update(content).digest('hex'),release_notes:'New',download_url:'https://bambodia.com/api/v1/product-updates/42/download'};
-function setup({product=productId,alter={},error=null,download=content}={}){
+function setup({product=productId,alter={},error=null,download=content,inspectArchive}={}){
  let saved=null,time=100000000,requests=[];
  const storage={read:async()=>saved,write:async v=>{saved={...v}}};
  const fetcher=async(url,opts)=>{
@@ -20,7 +20,7 @@ function setup({product=productId,alter={},error=null,download=content}={}){
    if(p.endsWith('/deactivate'))return Response.json({valid:true,status:'deactivated'});
    return Response.json({valid:true,status:p.endsWith('/activate')?'activated':'active',product_id:productId});
  };
- const client=createClient({productId:product,version,target,storage,fetcher,now:()=>time});
+ const client=createClient({productId:product,version,target,storage,fetcher,now:()=>time,inspectArchive});
  return {client,requests,stored:()=>saved,advance:ms=>{time+=ms}};
 }
 test('unconfigured product never calls API or stores credentials',async()=>{
@@ -56,4 +56,11 @@ test('rate limit is respected across operations',async()=>{
  let n=0,time=1000000,saved=null;
  const client=createClient({productId,version,target,now:()=>time,storage:{read:async()=>saved,write:async v=>{saved=v}},fetcher:async()=>{n++;return new Response('',{status:429,headers:{'Retry-After':'120'}})}});
  assert.equal((await client.activate(key)).state,'unverified');await client.deactivate();assert.equal(n,1);time+=121000;await client.refresh();assert.equal(n,2);
+});
+
+test('archive inspector rejection prevents publication and removes temporary files',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'smp-package-fail-'));try{
+ const s=setup({inspectArchive:async()=>{throw Error('wrong package')}});await s.client.activate(key);
+ const dest=path.join(dir,'release.zip');assert.equal((await s.client.download(dest,'42')).state,'unverified');assert.deepEqual(await fs.readdir(dir),[]);
+ }finally{await fs.rm(dir,{recursive:true,force:true})}
 });

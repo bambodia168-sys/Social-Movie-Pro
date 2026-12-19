@@ -22,7 +22,7 @@ function failure(status){
   const message=({403:'License or update entitlement is not valid for this installation.',409:'License slot or release integrity conflict.',422:'Bambodia rejected the request.',429:'Too many requests. Please wait before retrying.'})[status]||'Bambodia is temporarily unavailable.';
   return Object.assign(Error(message),{status});
 }
-function createClient({productId,version,target,storage,fetcher=globalThis.fetch,now=Date.now}){
+function createClient({productId,version,target,storage,fetcher=globalThis.fetch,now=Date.now,inspectArchive}){
   const configured=typeof productId==='string'&&/^\d{9}$/.test(productId)&&VERSION.test(version)&&Boolean(target);
   let current={state:configured?'not-activated':'not-configured',version,target,latest:null,message:configured?'Activate a Bambodia license to access protected updates.':'Bambodia product configuration is pending.'};
   let next=0, blockedUntil=0, busy=false;
@@ -134,8 +134,10 @@ function createClient({productId,version,target,storage,fetcher=globalThis.fetch
         output=fd.createWriteStream();
         await pipeline(Readable.fromWeb(response.body),new Transform({transform(chunk,encoding,cb){bytes+=chunk.length;if(bytes>m.size_bytes)return cb(Error('Download exceeds expected size.'));hash.update(chunk);cb(null,chunk)}}),output);
         if(bytes!==m.size_bytes||hash.digest('hex')!==m.sha256)throw Error('Download failed size or checksum verification.');
+        const verification=inspectArchive?await inspectArchive(temp,m):null;
         await fs.link(temp,destination); // Atomic no-overwrite publication after verification.
-        return set('active','ZIP downloaded and SHA-256 verified. Publisher signature has not been verified; automatic installation is disabled.',m);
+        const message=verification?.publisherVerified?'ZIP and outer installer publisher verified. Automatic installation remains disabled.':verification?.structureVerified?'ZIP checksum and installer structure verified. Publisher signing is not configured; automatic installation remains disabled.':'ZIP downloaded and SHA-256 verified. Publisher signature has not been verified; automatic installation is disabled.';
+        return set('active',message,m);
       }catch(e){throw Error('Download failed or could not be saved safely. No installer was launched.')}
       finally{if(created)await fs.rm(temp,{force:true});if(!output)await response.body?.cancel().catch(()=>{})}
     })

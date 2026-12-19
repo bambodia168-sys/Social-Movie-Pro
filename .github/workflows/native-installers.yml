@@ -1,7 +1,7 @@
 name: Native installer candidates
 on:
   push:
-    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0, fix/v0.2.3-vad-studio, develop/v0.3.0-neural]
+    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0, fix/v0.2.3-vad-studio, develop/v0.3.0-neural, feature/bambodia-license-updates]
   workflow_dispatch:
     inputs:
       sign_macos:
@@ -101,8 +101,8 @@ jobs:
         run: node --test scripts/icon-assets.test.cjs
       - name: Frontend and desktop helper tests
         run: |
-          npx vitest run src/components/StudioSettings.test.jsx
-          node --test scripts/sign-macos-adhoc.test.cjs scripts/import-media.test.mjs
+          npx vitest run src/components
+          node --test scripts/sign-macos-adhoc.test.cjs scripts/import-media.test.mjs scripts/bambodia-client.test.cjs scripts/bambodia-package.test.cjs
       - name: Build Windows or ad-hoc macOS candidate
         if: runner.os != 'macOS' || inputs.sign_macos != true
         run: npm run build:${{ matrix.platform }}
@@ -151,7 +151,23 @@ jobs:
         run: |
           dmg="$(find dist-installers -maxdepth 1 -name '*.dmg' -print -quit)"
           test -n "$dmg"
+          export SMP_SMOKE_SCREENSHOTS="$PWD/store-preview"
           bash scripts/verify-macos-installer.sh "$dmg" "$SMP_MAC_SIGNING"
+      - name: Upload genuine packaged app previews
+        if: runner.os == 'macOS' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: social-movie-pro-packaged-previews
+          path: store-preview/*.png
+          if-no-files-found: error
+      - name: Create strict marketplace testing archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.platform }}" = win ]; then suffix=exe; else suffix=dmg; fi
+          installer="$(find dist-installers -maxdepth 1 -name "*.$suffix" -print -quit)"
+          test -n "$installer"
+          python scripts/package-marketplace.py "$installer" "$installer.zip"
       - name: Upload tested installer candidate
         uses: actions/upload-artifact@v4
         with:
@@ -159,6 +175,7 @@ jobs:
           path: |
             dist-installers/*.exe
             dist-installers/*.dmg
+            dist-installers/*.zip
           if-no-files-found: error
 
   publish-v037:

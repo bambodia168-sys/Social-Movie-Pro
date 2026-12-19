@@ -105,6 +105,18 @@ app.whenReady().then(() => {
         ).catch(() => false);
         if (ready) {
           console.log('Packaged Electron UI and authenticated API smoke passed.');
+          const screenshots=process.env.CI==='true'&&process.env.SMP_SMOKE_SCREENSHOTS;
+          if(screenshots){
+            fs.mkdirSync(screenshots,{recursive:true});
+            for(const [label,name] of [['Batch Queue','batch-queue'],['Dubbing Studio','dubbing-studio'],['License & updates','license-updates']]){
+              const clicked=await window.webContents.executeJavaScript('(()=>{const b=Array.from(document.querySelectorAll("nav button")).find(x=>x.textContent.trim()==='+JSON.stringify(label)+');if(!b)return false;b.click();return true})()');
+              if(!clicked)throw Error('Preview navigation failed: '+label);
+              await new Promise(resolve=>setTimeout(resolve,700));
+              const preview=await window.webContents.capturePage();
+              if(preview.isEmpty())throw Error('Empty packaged preview: '+label);
+              fs.writeFileSync(path.join(screenshots,name+'.png'),preview.toPNG());
+            }
+          }
           stopBackend();
           app.exit(0);
           return;

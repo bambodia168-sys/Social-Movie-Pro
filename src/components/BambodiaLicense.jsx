@@ -31,7 +31,7 @@ export default function BambodiaLicense({t,onStatus}){
       <p>{status.latest.target} · {(status.latest.size_bytes/1048576).toFixed(1)} MiB</p>
       <p className="whitespace-pre-wrap break-words">{status.latest.release_notes}</p>
       <button className="action" disabled={busy||status.state!=='active'} onClick={()=>run('download')}>{t('Download verified ZIP')}</button>
-      <p className="text-sm text-slate-400">{t('Automatic installation is unavailable until publisher signing is configured. Verify the installer signature before installing manually.')}</p>
+      <p className="text-sm text-slate-400">{t('Automatic installation is disabled. Only install a publisher-signed, approved release; checksum verification is not a publisher signature.')}</p>
     </div>}
   </section>
 }
