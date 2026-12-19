@@ -4,14 +4,17 @@ import os
 import subprocess
 from pathlib import Path
 from config import FFMPEG, FFPROBE, MODELS
-from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED
+from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_digital_padding, require_audible_audio
 
 from voices import VOICES
 from quality import validate_output
 from model_manager import installed
 from subtitles import export_srt
+from dialogue_quality import translation_problem
+from speaker_suggestions import casting_prefix
 import hashlib
 import json
+from voice_engines import VoiceSession, cache_identity, preflight
 
 stage_devices = {}
 
@@ -37,17 +40,18 @@ def separate(audio, workdir, device="cpu"):
 
 def transcribe(wav, model_size="medium", device="cpu"):
     from faster_whisper import WhisperModel
-    model = WhisperModel(installed("whisper") or model_size, device=device, compute_type="int8", download_root=str(MODELS / "whisper"))
+    model = WhisperModel(installed("whisper_small" if model_size=="small" else "whisper") or model_size, device=device, compute_type="int8", download_root=str(MODELS / "whisper"))
     parts, info = model.transcribe(str(wav), language="zh", vad_filter=True)
     return [{"start": float(s.start), "end": float(s.end), "chinese": s.text.strip()} for s in parts]
 
-def translate(texts, model_name="facebook/nllb-200-distilled-600M"):
+def translate(texts, model_name="facebook/nllb-200-distilled-600M", force_cpu=False):
     from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
     import torch
     model_name = installed("translation") or model_name
     tokenizer = AutoTokenizer.from_pretrained(model_name, src_lang="zho_Hans", cache_dir=str(MODELS))
     model = AutoModelForSeq2SeqLM.from_pretrained(model_name, cache_dir=str(MODELS))
     device="cuda" if torch.cuda.is_available() else "mps" if getattr(torch.backends,"mps",None) and torch.backends.mps.is_available() else "cpu"
+    if force_cpu: device="cpu"
     try:
         model=model.to(device)
     except (RuntimeError,NotImplementedError):
@@ -58,7 +62,7 @@ def translate(texts, model_name="facebook/nllb-200-distilled-600M"):
         batch = tokenizer(texts[i:i+8], return_tensors="pt", padding=True, truncation=True, max_length=512)
         def generate():
             with torch.inference_mode():
-                return model.generate(**{k:v.to(device) for k,v in batch.items()}, forced_bos_token_id=tokenizer.convert_tokens_to_ids("khm_Khmr"), max_new_tokens=256).cpu()
+                return model.generate(**{k:v.to(device) for k,v in batch.items()}, forced_bos_token_id=tokenizer.convert_tokens_to_ids("khm_Khmr"), max_new_tokens=min(160, max(32, max(len(x) for x in texts[i:i+8])*5+24)), no_repeat_ngram_size=3, repetition_penalty=1.12).cpu()
         try: tokens=generate()
         except (RuntimeError,NotImplementedError):
             if device=="cpu": raise
@@ -67,14 +71,14 @@ def translate(texts, model_name="facebook/nllb-200-distilled-600M"):
         results.extend(tokenizer.batch_decode(tokens, skip_special_tokens=True))
     return results
 
-async def speak(text, wav_path, voice_key="male"):
+async def speak(text, wav_path, voice_key="male", rate_boost=0):
     import edge_tts
     preset = VOICES.get(voice_key, VOICES["male"])
     target = Path(wav_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     mp3 = target.with_suffix(".mp3")
     wav_tmp = target.with_suffix(".partial.wav")
-    speech = edge_tts.Communicate(text, preset["voice"], rate=preset["rate"], pitch=preset["pitch"])
+    speech = edge_tts.Communicate(text, preset["voice"], rate=f"{int(preset['rate'].rstrip('%'))+rate_boost:+d}%", pitch=preset["pitch"])
     for attempt in range(3):
         try:
             await asyncio.wait_for(speech.save(str(mp3)), timeout=90)
@@ -82,9 +86,10 @@ async def speak(text, wav_path, voice_key="male"):
         except (Exception) as exc:
             if attempt == 2: raise
             await asyncio.sleep(2 ** attempt)
-            speech = edge_tts.Communicate(text, preset["voice"], rate=preset["rate"], pitch=preset["pitch"])
+            speech = edge_tts.Communicate(text, preset["voice"], rate=f"{int(preset['rate'].rstrip('%'))+rate_boost:+d}%", pitch=preset["pitch"])
     await asyncio.to_thread(run, [FFMPEG, "-y", "-i", str(mp3), "-ar", "48000", "-ac", "2", str(wav_tmp)])
     if duration(wav_tmp) <= 0: raise ValueError("Empty speech audio")
+    await asyncio.to_thread(require_audible_audio,wav_tmp)
     wav_tmp.replace(target)
     mp3.unlink(missing_ok=True)
     return str(target)
@@ -121,10 +126,12 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
         if subtitles: args += ["-i",str(subtitles)]
         args += ["-map", "0:v:0", "-map", "1:a:0"] + encoding
     if subtitles: args += ["-map",f"{3 if watermark else 2}:s:0","-c:s","mov_text","-metadata:s:s:0","language=khm","-disposition:s:0","default"]
-    args += ["-c:a", "aac", "-b:a", f"{audio_bitrate}k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
+    args += ["-c:a", "aac", "-metadata:s:a:0","language=khm","-b:a", f"{audio_bitrate}k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
     try:
         run(args)
         report = validate_output(video, temporary, probe)
+        require_audible_audio(temporary)
+        report["audio_non_silent"] = True
         # Hard-link is an atomic no-clobber publication on the same volume.
         os.link(temporary, output)
         output.with_suffix(".qc.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -133,6 +140,11 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
     return str(output)
 
 async def process_job(job, segments, report, save_segments=None):
+    preflight(job, not segments)
+    async with VoiceSession(job) as voice_session:
+        return await _process_job(job, segments, report, save_segments, voice_session)
+
+async def _process_job(job, segments, report, save_segments, voice_session):
     """Process one approved job. Needs preinstalled model weights / network for Edge TTS."""
     folder = Path(job["output_dir"]) / job["id"]
     folder.mkdir(parents=True, exist_ok=True)
@@ -157,6 +169,7 @@ async def process_job(job, segments, report, save_segments=None):
         if torch.cuda.is_available(): device = "cuda"
         elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): device = "mps"
     except ImportError: pass
+    if job.get("device")=="cpu": device="cpu"
     stem=folder/"separated"/"htdemucs"/original.stem
     vocals,bg=stem/"vocals.wav",stem/"no_vocals.wav"
     def valid_audio(path):
@@ -175,28 +188,46 @@ async def process_job(job, segments, report, save_segments=None):
     if not segments:
         report("transcribing", 0.30)
         stage_devices["transcription"]="cuda" if device=="cuda" else "cpu"
-        try: segments = await asyncio.to_thread(transcribe, vocals, "medium", stage_devices["transcription"])
+        try: segments = await asyncio.to_thread(transcribe, vocals, job.get("whisper_size","medium"), stage_devices["transcription"])
         except (RuntimeError,ValueError):
             if stage_devices["transcription"]=="cpu": raise
             stage_devices["transcription"]="cpu"
-            segments=await asyncio.to_thread(transcribe,vocals,"medium","cpu")
-        if job.get("mode")!="auto":
-            from speaker_suggestions import suggest
-            try: segments=await asyncio.to_thread(suggest,vocals,segments)
-            except (OSError,ValueError,subprocess.SubprocessError): pass
+            segments=await asyncio.to_thread(transcribe,vocals,job.get("whisper_size","medium"),"cpu")
+        if not segments:
+            raise ValueError("No Chinese speech was detected. Check the source audio or import a subtitle file.")
+        from speaker_suggestions import suggest
+        report("detecting_voices", .42)
+        segments=await asyncio.to_thread(suggest,vocals,segments,casting_prefix(job),lambda:report("detecting_voices",.42))
         report("translating", 0.47)
-        translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments])
+        translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for s, kh in zip(segments, translations): s["khmer"] = kh
+        if len(translations) != len(segments): raise ValueError("Translation engine returned an incomplete result")
         if save_segments: segments=save_segments(segments)
         if job.get("mode") != "auto":
             return {"review_required": True, "segments": segments}
+    if any(s.get("cast_origin")=="unassigned" and not s.get("approved") for s in segments):
+        from speaker_suggestions import suggest
+        report("detecting_voices", .42)
+        segments=await asyncio.to_thread(suggest,vocals,segments,casting_prefix(job),lambda:report("detecting_voices",.42))
     if segments and any(not s.get("khmer", "").strip() for s in segments) and all(s.get("chinese", "").strip() for s in segments):
         report("translating", .47)
-        translations=await asyncio.to_thread(translate,[s["chinese"] for s in segments])
+        translations=await asyncio.to_thread(translate,[s["chinese"] for s in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for s,kh in zip(segments,translations): s["khmer"]=s.get("khmer") or kh
         return {"review_required":True,"segments":segments}
-    if not segments and job.get("mode")!="auto":
-        return {"review_required":True,"segments":[]}
+    if not segments:
+        raise ValueError("No dialogue available to dub")
+    bad = [s for s in segments if translation_problem(s)]
+    repair = [s for s in bad if s.get("chinese","").strip() and job.get("auto_timing", True)]
+    if repair:
+        report("repairing_translation", .48)
+        fixed = await asyncio.to_thread(translate, [s["chinese"] for s in repair], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
+        for row, text in zip(repair, fixed):
+            if not translation_problem(dict(row, khmer=text)):
+                row["khmer"] = text
+                row["approved"] = 0
+    bad = [(i,s) for i,s in enumerate(segments) if translation_problem(s)]
+    if bad:
+        return {"review_required":True,"segments":segments,"timing_issues":[{"id":s.get("id"),"line":i+1,"kind":"translation","message":f"Line {i+1}: {translation_problem(s)} Replace the Khmer text before rendering."} for i,s in bad]}
     if job.get("mode") != "auto" and any(not s.get("approved") for s in segments):
         return {"review_required": True, "segments": segments}
     if any(not s.get("khmer", "").strip() for s in segments):
@@ -204,24 +235,58 @@ async def process_job(job, segments, report, save_segments=None):
     source_duration=duration(job["source_path"])
     if any(s["start"]<0 or s["end"]>source_duration+.02 or s["end"]<=s["start"] for s in segments):
         raise ValueError("Subtitle timing falls outside the video")
+    if job.get("tts_engine","edge")!="edge" or job.get("device")=="cpu":
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available(): torch.cuda.empty_cache()
+            if getattr(torch.backends,"mps",None) and torch.backends.mps.is_available(): torch.mps.empty_cache()
+        except (ImportError,RuntimeError,AttributeError): pass
+    def valid_voice(path):
+        if not valid_audio(path): return False
+        try: require_audible_audio(path)
+        except (ValueError, OSError, subprocess.SubprocessError): return False
+        return True
     clips = []
     timing_issues = []
     export_segments = []
+    prepared = []
     for i, s in enumerate(segments):
         report("generating_voices", 0.50 + 0.30 * i / max(1, len(segments)))
-        key=hashlib.sha256(json.dumps([s["khmer"], VOICES[s.get("voice","male")]], sort_keys=True).encode()).hexdigest()
+        key=cache_identity(job,s.get("voice","male"),s["khmer"])
         wav = folder / "voices" / f"{key}.wav"
-        if not valid_audio(wav):
-            await speak(s["khmer"], wav, s.get("voice", "male"))
+        if not valid_voice(wav):
+            await voice_session.speak(s["khmer"], wav, s.get("voice", "male"))
         synced = folder / "aligned" / f"{i:06d}.wav"
         actual = await asyncio.to_thread(duration, wav)
         original_slot = s["end"] - s["start"]
         available = available_slot(segments, i, source_duration)
+        async def trim_if_needed(path, length):
+            if not job.get("auto_timing", False) or length <= available * MAX_SPEECH_SPEED:
+                return path, length
+            trimmed = await asyncio.to_thread(trim_digital_padding, path, path.with_name(path.stem+"-trim.wav"))
+            return trimmed, await asyncio.to_thread(duration, trimmed) if trimmed != path else length
+        wav, actual = await trim_if_needed(wav, actual)
         # Keep original timing when possible; borrow only the minimum safe gap
         # needed, with a small allowance for FFmpeg atempo rounding.
         slot = original_slot
         if actual / MAX_SPEECH_SPEED > original_slot:
             slot = min(available, max(original_slot, actual / MAX_SPEECH_SPEED + .035))
+        # Try faster native speech before applying the capped tempo filter.
+        if job.get("auto_timing", False) and voice_session.engine == "edge" and actual > available * MAX_SPEECH_SPEED:
+            for boost in (20, 40):
+                faster = folder / "voices" / f"{key}-rate{boost}.wav"
+                if not valid_voice(faster):
+                    await voice_session.speak(s["khmer"], faster, s.get("voice","male"), rate_boost=boost)
+                candidate_duration = await asyncio.to_thread(duration, faster)
+                faster, candidate_duration = await trim_if_needed(faster, candidate_duration)
+                if candidate_duration < actual:
+                    wav, actual = faster, candidate_duration
+                if actual <= available * MAX_SPEECH_SPEED:
+                    break
+            slot = min(available, max(original_slot, actual / MAX_SPEECH_SPEED + .035))
+        prepared.append((wav, actual, synced))
         try:
             await asyncio.to_thread(normalize_segment, wav, synced, slot)
         except TimingOverflow:
@@ -236,9 +301,33 @@ async def process_job(job, segments, report, save_segments=None):
                 continue
         clips.append((synced, s["start"]))
         export_segments.append(dict(s, end=min(source_duration, max(s["end"], s["start"]+await asyncio.to_thread(duration, synced)))))
+    if timing_issues and job.get("auto_timing", False):
+        report("reflowing_timeline", 0.80)
+        plan = reflow_dialogue(segments, [item[1] for item in prepared], source_duration)
+        if plan is not None:
+            recovered, recovered_subtitles = [], []
+            for i, (start, slot) in enumerate(plan):
+                wav, actual, synced = prepared[i]
+                try:
+                    await asyncio.to_thread(normalize_segment, wav, synced, slot)
+                    measured = await asyncio.to_thread(duration, synced)
+                    # Do not publish an overlap or a clip outside the picture.
+                    if measured > slot + .001:
+                        raise TimingOverflow("Audio alignment exceeds planned interval")
+                except TimingOverflow:
+                    break
+                recovered.append((synced, start))
+                recovered_subtitles.append(dict(segments[i], start=start, end=min(source_duration, start+measured)))
+            else:
+                clips, export_segments = recovered, recovered_subtitles
+                timing_issues = []
+        if timing_issues:
+            for issue in timing_issues:
+                issue["message"] += " Nearby timing redistribution could not safely fit all dialogue."
     if timing_issues:
         return {"review_required": True, "segments": segments, "timing_issues": timing_issues}
 
+    await voice_session.close()
     report("mixing", 0.83)
     mixed = folder / "mixed.wav"
     await asyncio.to_thread(mix_timeline, bg, clips, mixed, float(job.get("bg_volume", 0.55)), bool(job.get("ducking")))
@@ -249,4 +338,4 @@ async def process_job(job, segments, report, save_segments=None):
         subtitle_file.write_text(export_srt(export_segments),encoding="utf-8")
     final = await asyncio.to_thread(render, job["source_path"], mixed, job["output_path"], job.get("watermark"), job.get("wm_opacity",1), job.get("wm_x",.95), job.get("wm_y",.05), job.get("wm_scale",.15), subtitle_file, job.get("export_quality","source"), job.get("audio_bitrate",192))
     # Completion is committed by the scheduler after atomic publication.
-    return {"output": final}
+    return {"output": final, "segments": segments}

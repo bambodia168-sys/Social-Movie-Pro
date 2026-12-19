@@ -1,7 +1,7 @@
 name: Native installer candidates
 on:
   push:
-    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0, fix/v0.2.3-vad-studio]
+    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0, fix/v0.2.3-vad-studio, develop/v0.3.0-neural]
   workflow_dispatch:
     inputs:
       sign_macos:
@@ -84,7 +84,7 @@ jobs:
       - name: Native media smoke tests
         shell: bash
         run: |
-          python -m pip install pytest fastapi httpx uvicorn
+          python -m pip install pytest fastapi httpx uvicorn certifi
           export SMP_HOME="$(mktemp -d)"
           export SMP_LOCAL_TOKEN=ci-test
           export PYTHONPATH=backend
@@ -97,6 +97,12 @@ jobs:
         run: bash scripts/build-backend.sh
       - run: python scripts/smoke-engine.py
       - run: npm install
+      - name: Verify application icon assets
+        run: node --test scripts/icon-assets.test.cjs
+      - name: Frontend and desktop helper tests
+        run: |
+          npx vitest run src/components/StudioSettings.test.jsx
+          node --test scripts/sign-macos-adhoc.test.cjs scripts/import-media.test.mjs
       - name: Build Windows or ad-hoc macOS candidate
         if: runner.os != 'macOS' || inputs.sign_macos != true
         run: npm run build:${{ matrix.platform }}
@@ -154,3 +160,43 @@ jobs:
             dist-installers/*.exe
             dist-installers/*.dmg
           if-no-files-found: error
+
+  publish-v037:
+    # Publish only this explicitly authorized version after all three native jobs pass.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop/v0.3.0-neural'
+    needs: candidate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release version
+        id: version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.version == '0.3.7'
+        with:
+          pattern: social-movie-pro-*-candidate
+          path: release-files
+          merge-multiple: true
+      - name: Publish tested installers as development prerelease
+        if: steps.version.outputs.version == '0.3.7'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-files
+          files=(Social-Movie-Pro-Setup-0.3.7-x64.exe Social-Movie-Pro-0.3.7-arm64.dmg Social-Movie-Pro-0.3.7-x64.dmg)
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          tag=v0.3.7
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "A release already exists; refusing to overwrite its assets."
+            exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Social Movie Pro v0.3.7 (development preview)" --notes-file ../docs/V0.3.7.md --draft --prerelease "${files[@]}" SHA256SUMS.txt
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false

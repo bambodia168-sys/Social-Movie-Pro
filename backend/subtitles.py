@@ -25,5 +25,8 @@ def parse_srt(text):
     if not result: raise ValueError('Empty subtitle file')
     return result
 
+def single_line(text):
+    return " ".join(text.split())
+
 def export_srt(rows, language='khmer'):
-    return '\n\n'.join(f"{i}\n{format_time(r['start'])} --> {format_time(r['end'])}\n{r[language]}" for i,r in enumerate(rows,1))+'\n'
+    return '\n\n'.join(f"{i}\n{format_time(r['start'])} --> {format_time(r['end'])}\n{single_line(r[language])}" for i,r in enumerate(rows,1))+'\n'

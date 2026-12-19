@@ -1,6 +1,6 @@
 {
   "name": "social-movie-pro",
-  "version": "0.2.4",
+  "version": "0.3.7",
   "description": "Desktop Chinese-to-Khmer dubbing studio with persistent batch episode processing",
   "author": {
     "name": "Samith Ton",
@@ -15,26 +15,27 @@
     "build:ui": "vite build",
     "build:win": "npm run build:ui && node scripts/package-desktop.cjs win",
     "build:mac": "npm run build:ui && node scripts/package-desktop.cjs mac",
-    "test": "vitest run",
+    "test": "vitest run src/components && node --test scripts/*.test.cjs scripts/*.test.mjs",
     "lint": "eslint src"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.4.1",
     "lucide-react": "^0.468.0",
+    "plyr": "3.8.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@testing-library/react": "^16.1.0",
     "@testing-library/jest-dom": "^6.6.0",
+    "@testing-library/react": "^16.1.0",
+    "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.0",
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8",
     "eslint": "^9.17.0",
     "jsdom": "^25.0.1",
-    "tailwindcss": "^3.4.17",
     "postcss": "^8.4.49",
-    "autoprefixer": "^10.4.20",
+    "tailwindcss": "^3.4.17",
     "vite": "^6.0.5",
     "vitest": "^2.1.8",
     "wait-on": "^8.0.1"
@@ -51,6 +52,14 @@
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "assets/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "docs/V0.3.0.md",
+        "to": "docs/V0.3.0.md"
+      },
       {
         "from": "dist-backend",
         "to": "backend",
@@ -80,7 +89,10 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico"
     },
     "mac": {
       "target": [

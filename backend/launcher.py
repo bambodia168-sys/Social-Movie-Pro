@@ -20,6 +20,13 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test-vad"]:
         self_test_vad()
         sys.exit(0)
+    if sys.argv[1:] == ["--self-test-tls"]:
+        import ssl
+        from model_manager import _download_tls_context
+        context = _download_tls_context()
+        assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED and context.get_ca_certs()
+        print("Bundled TLS trust verification passed.", flush=True)
+        sys.exit(0)
     if not os.getenv("SMP_LOCAL_TOKEN"):
         raise SystemExit("Missing SMP_LOCAL_TOKEN")
     uvicorn.run("server:app", host="127.0.0.1", port=8765, access_log=False)

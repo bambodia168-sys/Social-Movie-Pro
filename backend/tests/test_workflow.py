@@ -24,8 +24,8 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("mpeg4", video_encoding_options("h264", True, ""))
         self.assertIn("libx264", video_encoding_options("h264", True, "libx264"))
     def test_presets(self):
-        self.assertEqual(len(VOICES),16)
-        self.assertEqual(len({v["id"] for v in VOICES.values()}),16)
+        self.assertEqual(len(VOICES),28)
+        self.assertEqual(len({v["id"] for v in VOICES.values()}),28)
     def test_real_render(self):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); source=d/"source.mp4"; wav=d/"voice.wav"; output=d/"output.mp4"
@@ -36,6 +36,14 @@ class TestWorkflow(unittest.TestCase):
             self.assertEqual(old,source.read_bytes())
             self.assertTrue(output.with_suffix(".qc.json").exists())
             validate_output(source,output,probe)
+            # Measure the decoded output audio, not merely stream presence.
+            import struct
+            pcm=run(["ffmpeg","-v","error","-i",str(output),"-t","0.5","-map","0:a:0","-ac","1","-ar","8000","-f","s16le","-"],capture_output=True,check=True).stdout
+            samples=struct.unpack("<"+"h"*(len(pcm)//2),pcm)
+            crossings=sum(a<=0<b for a,b in zip(samples,samples[1:]))
+            self.assertTrue(410 < crossings < 470, f"Expected 880Hz dubbed track, got {crossings*2}Hz")
+            audio=next(x for x in probe(output)["streams"] if x["codec_type"]=="audio")
+            self.assertEqual(audio.get("tags",{}).get("language"),"khm")
             with self.assertRaises(FileExistsError): render(source,wav,output)
     def test_subtitles_and_watermark(self):
         with tempfile.TemporaryDirectory() as d:

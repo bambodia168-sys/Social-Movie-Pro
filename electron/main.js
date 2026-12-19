@@ -37,7 +37,7 @@ function startBackend() {
 }
 function windowCreate() {
   window = new BrowserWindow({ width: 1480, height: 940, minWidth: 1000, minHeight: 650,
-    backgroundColor: '#0b1120', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+    backgroundColor: '#0b1120', icon: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', 'assets'), 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
   if(app.isPackaged) window.webContents.session.webRequest.onHeadersReceived((details,callback)=>{
     if(details.resourceType==='mainFrame')callback({responseHeaders:{...details.responseHeaders,'Content-Security-Policy':["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' http://127.0.0.1:8765 data:; connect-src 'self' http://127.0.0.1:8765 ws://127.0.0.1:5173; font-src 'self'; object-src 'none'; base-uri 'none'"]}}); else callback({responseHeaders:details.responseHeaders});
   });
@@ -49,6 +49,20 @@ function windowCreate() {
 app.whenReady().then(() => {
   startBackend();
   ipcMain.handle('get-backend', () => ({ baseUrl: 'http://127.0.0.1:' + PORT, token, defaultOutputFolder: path.join(app.getPath('videos'),'Social Movie Pro') }));
+  // Fixed loopback transport avoids renderer CORS/preflight failures without relaxing web security.
+  ipcMain.handle('api-request', async (event, payload) => {
+    if (event.sender !== window?.webContents) throw Error('Invalid API sender');
+    const endpoint = payload?.endpoint;
+    const method = payload?.method || 'GET';
+    if (typeof endpoint !== 'string' || !/^\/(?:batch|voices|models|projects|system|subtitles|jobs|ai)(?:[/?]|$)/.test(endpoint) ||
+        !['GET','POST','PATCH','PUT','DELETE'].includes(method)) throw Error('Invalid local API request');
+    const url = new URL(endpoint, 'http://127.0.0.1:' + PORT);
+    if (url.origin !== 'http://127.0.0.1:' + PORT) throw Error('Invalid API origin');
+    if (payload.body != null && (typeof payload.body !== 'string' || payload.body.length > 4_000_000)) throw Error('Invalid API body');
+    const response = await fetch(url, {method, body:payload.body, redirect:'error',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}, signal:AbortSignal.timeout(90000)});
+    return {status:response.status,body:await response.text()};
+  });
   ipcMain.handle('select-video', async () => {
     const result = await dialog.showOpenDialog(window, { title: 'Import video files', buttonLabel: 'Import video', properties: ['openFile','multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4','mov','mkv','avi','webm','m4v'] }] });
     return result.canceled ? null : result.filePaths;
@@ -85,7 +99,7 @@ app.whenReady().then(() => {
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (window.isDestroyed()) throw Error('Studio window closed during smoke test');
         const ready = await window.webContents.executeJavaScript(
-          "document.body.innerText.includes('Social Movie Pro') && document.body.innerText.includes('Backend connected')"
+          "document.body.innerText.includes('Social Movie Pro') && document.body.innerText.includes('Backend connected') && !!document.querySelector('[data-brand=studio]')?.naturalWidth"
         ).catch(() => false);
         if (ready) {
           console.log('Packaged Electron UI and authenticated API smoke passed.');
