@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
+const {registerBambodia}=require('./bambodia-ipc.cjs');
 let window;
 let backend;
 const token = crypto.randomBytes(32).toString('hex');
@@ -48,6 +49,7 @@ function windowCreate() {
 }
 app.whenReady().then(() => {
   startBackend();
+  registerBambodia(()=>window);
   ipcMain.handle('get-backend', () => ({ baseUrl: 'http://127.0.0.1:' + PORT, token, defaultOutputFolder: path.join(app.getPath('videos'),'Social Movie Pro') }));
   // Fixed loopback transport avoids renderer CORS/preflight failures without relaxing web security.
   ipcMain.handle('api-request', async (event, payload) => {

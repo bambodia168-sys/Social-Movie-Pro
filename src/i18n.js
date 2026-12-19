@@ -16,5 +16,20 @@ export const kh = {
 'Video':'វីដេអូ','Import folder':'នាំចូលថតឯកសារ','Batch Studio':'ស្ទូឌីយោជាក្រុម','Start queue':'ចាប់ផ្តើមជួរ','Pause after episode':'ផ្អាកក្រោយភាគនេះ','Resume':'បន្ត','Retry failed episodes':'សាកល្បងភាគដែលបរាជ័យម្តងទៀត','Episodes':'ភាគ','Completed':'បានបញ្ចប់','Review':'ពិនិត្យ','Failed':'បរាជ័យ',
 'Episode':'ភាគ','Filename':'ឈ្មោះឯកសារ','Status':'ស្ថានភាព','Progress':'វឌ្ឍនភាព','Actions':'សកម្មភាព','Open':'បើក','Retry':'សាកល្បងម្តងទៀត','Cancel':'បោះបង់','Select an episode':'ជ្រើសរើសភាគ','Save edits':'រក្សាទុកការកែសម្រួល','Import Khmer SRT':'នាំចូល SRT ខ្មែរ','Import Chinese SRT':'នាំចូល SRT ចិន','Export SRT':'នាំចេញ SRT','Video Preview':'មើលវីដេអូ','Editing timeline':'បន្ទាត់ពេលវេលាកែសម្រួល','Timeline position':'ទីតាំងពេលវេលា','Decoding source waveform…':'កំពុងបង្ហាញរលកសំឡេង…','Source audio · Click dialogue to seek · Edit timings in the dialogue table':'សំឡេងដើម · ចុចសន្ទនាដើម្បីទៅកាន់ពេលវេលា · កែពេលវេលាក្នុងតារាងសន្ទនា',
 'Import a video or folder to begin your dubbing project.':'នាំចូលវីដេអូ ឬថតឯកសារដើម្បីចាប់ផ្តើមគម្រោង។','models installed':'ម៉ូដែលបានដំឡើង','Download all missing':'ទាញយកម៉ូដែលដែលនៅខ្វះ','Models download one at a time. Existing cached files are reused. Keep the app open.':'ទាញយកម៉ូដែលម្តងមួយ។ ប្រើឯកសារដែលបានទាញយករួច។ សូមបើកកម្មវិធីទុក។','Download':'ទាញយក','Verify / reinstall':'ផ្ទៀងផ្ទាត់ / ដំឡើងឡើងវិញ','Remaining':'នៅសល់','download progress':'វឌ្ឍនភាពទាញយក','queued':'កំពុងរង់ចាំ','preparing':'កំពុងរៀបចំ','transferring':'កំពុងផ្ទេរ','verifying':'កំពុងផ្ទៀងផ្ទាត់','installed':'បានដំឡើង','complete':'បានបញ្ចប់','not_installed':'មិនទាន់ដំឡើង','downloading':'កំពុងទាញយក','failed':'បរាជ័យ','Video quality':'គុណភាពវីដេអូ','Audio bitrate':'អត្រាប៊ីតសំឡេង','source':'ដូចឯកសារដើម','high':'ខ្ពស់','standard':'ស្តង់ដារ','compact':'ទំហំតូច','All projects':'គម្រោងទាំងអស់','Draft saved locally':'បានរក្សាទុកសេចក្តីព្រាង','Backend connected':'បានភ្ជាប់ម៉ាស៊ីនដំណើរការ','Backend unavailable':'មិនអាចភ្ជាប់ម៉ាស៊ីនដំណើរការ','Connecting…':'កំពុងភ្ជាប់…',
-'I understand that NLLB is for noncommercial use, model weights may download, and Edge TTS sends Khmer dialogue to an online provider. I have permission to process this media.':'ខ្ញុំយល់ថា NLLB សម្រាប់ការប្រើប្រាស់មិនមែនពាណិជ្ជកម្ម ម៉ូដែលអាចត្រូវបានទាញយក ហើយ Edge TTS ផ្ញើសន្ទនាខ្មែរទៅសេវាអនឡាញ។ ខ្ញុំមានសិទ្ធិដំណើរការមេឌៀនេះ។'
+'I understand that NLLB is for noncommercial use, model weights may download, and Edge TTS sends Khmer dialogue to an online provider. I have permission to process this media.':'ខ្ញុំយល់ថា NLLB សម្រាប់ការប្រើប្រាស់មិនមែនពាណិជ្ជកម្ម ម៉ូដែលអាចត្រូវបានទាញយក ហើយ Edge TTS ផ្ញើសន្ទនាខ្មែរទៅសេវាអនឡាញ។ ខ្ញុំមានសិទ្ធិដំណើរការមេឌៀនេះ។',
+"License & updates":"អាជ្ញាបណ្ណ និងបច្ចុប្បន្នភាព",
+"Current studio features remain available. A Bambodia license is needed for protected updates.":"មុខងារបច្ចុប្បន្ននៅតែអាចប្រើបាន។ ត្រូវការអាជ្ញាបណ្ណ Bambodia សម្រាប់ទាញយកបច្ចុប្បន្នភាពដែលបានការពារ។",
+"Checking license status…":"កំពុងពិនិត្យស្ថានភាពអាជ្ញាបណ្ណ…",
+"Bambodia license key":"លេខកូដអាជ្ញាបណ្ណ Bambodia",
+"Activate license":"បើកដំណើរការអាជ្ញាបណ្ណ",
+"Check license and updates":"ពិនិត្យអាជ្ញាបណ្ណ និងបច្ចុប្បន្នភាព",
+"Deactivate license":"បិទដំណើរការអាជ្ញាបណ្ណ",
+"Update available":"មានបច្ចុប្បន្នភាពថ្មី",
+"Download verified ZIP":"ទាញយក ZIP ដែលបានផ្ទៀងផ្ទាត់",
+"Automatic installation is unavailable until publisher signing is configured. Verify the installer signature before installing manually.":"មិនអាចដំឡើងដោយស្វ័យប្រវត្តិរហូតដល់មានការកំណត់ហត្ថលេខាឌីជីថលរបស់អ្នកបោះពុម្ពផ្សាយ។ សូមផ្ទៀងផ្ទាត់ហត្ថលេខាមុនដំឡើងដោយដៃ។",
+"Bambodia product configuration is pending.":"កំពុងរង់ចាំការកំណត់ផលិតផល Bambodia។",
+"Activate a Bambodia license to access protected updates.":"បើកដំណើរការអាជ្ញាបណ្ណ Bambodia ដើម្បីទទួលបានបច្ចុប្បន្នភាពដែលបានការពារ។",
+"License validated. No newer eligible release.":"បានផ្ទៀងផ្ទាត់អាជ្ញាបណ្ណ។ មិនមានកំណែថ្មីដែលអាចទាញយកបានទេ។",
+"An eligible update is available.":"មានកំណែថ្មីដែលអាចទាញយកបាន។",
+"License deactivated on this installation.":"បានបិទដំណើរការអាជ្ញាបណ្ណនៅលើឧបករណ៍នេះ។"
 };
