@@ -1,4 +1,6 @@
 export const kh = {
+'Automatic voice casting':'ការជ្រើសរើសសំឡេងដោយស្វ័យប្រវត្តិ','Detect & assign voices':'រកឃើញ និងកំណត់សំឡេង','automatic lines':'ឃ្លាដែលបានកំណត់ស្វ័យប្រវត្តិ','need voice review':'ត្រូវពិនិត្យសំឡេង','Review voice':'ពិនិត្យសំឡេង','Suggested voice':'សំឡេងដែលបានណែនាំ','Manual voice':'សំឡេងដែលបានកំណត់ដោយដៃ','Acoustic voice suggestions are episode-local; age, gender and family roles are not verified. Manual edits and approvals are protected.':'ការណែនាំសំឡេងផ្អែកលើសូរសព្ទក្នុងភាគនីមួយៗ។ អាយុ ភេទ និងតួនាទីគ្រួសារមិនត្រូវបានផ្ទៀងផ្ទាត់ទេ។ ការកែដោយដៃ និងការអនុម័តត្រូវបានរក្សាទុក។',
+
 'Original source':'វីដេអូដើម','Dubbed output':'វីដេអូបញ្ចូលសំឡេង','Original':'ដើម','Khmer dubbed':'សំឡេងខ្មែរ','Preview audio source':'ប្រភពសំឡេង','Exported file':'ឯកសារនាំចេញ','Copy path':'ចម្លងទីតាំងឯកសារ','Playing original audio with editable subtitles.':'កំពុងចាក់សំឡេងដើមជាមួយចំណងជើងរងដែលអាចកែបាន។','Playing exported audio. Original burned-in subtitles may remain visible.':'កំពុងចាក់សំឡេងដែលបាននាំចេញ។ អក្សរដែលជាប់ក្នុងវីដេអូដើមអាចនៅតែបង្ហាញ។',
 
 'Automatic recovery could not fit these lines. Check the measured durations below, edit if needed, or retry.':'ការកែសម្រួលស្វ័យប្រវត្តិមិនអាចបញ្ចូលបន្ទាត់ទាំងនេះបានទេ។ សូមពិនិត្យរយៈពេល កែសម្រួល ឬសាកល្បងម្តងទៀត។',

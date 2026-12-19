@@ -125,3 +125,20 @@ it('defaults completed episodes to the rendered output and allows original playb
  fireEvent.click(screen.getByRole('button',{name:'Original',exact:true}));
  await waitFor(()=>expect(document.querySelector('video')?.src).toContain('kind=source'));
 });
+
+it('offers automatic casting and preserves visible manual voice labels',()=>{
+ const detect=vi.fn(), edit=vi.fn();
+ const rows=[{id:'a',start:0,end:1,khmer:'a',speaker:'Auto speaker 01',voice:'boy',cast_origin:'auto',cast_confidence:'low'},
+ {id:'b',start:1,end:2,khmer:'b',speaker:'Mother',voice:'mother',cast_origin:'manual'}];
+ const voices={boy:{id:'09',khmer:'ក្មេងប្រុស',label:'Young boy'},mother:{id:'06',khmer:'ម្តាយ',label:'Mother'}};
+ const {rerender}=render(<SubtitleTable rows={rows} voices={voices} onDetect={detect} onEdit={edit}/>);
+ expect(screen.getByText('1 automatic lines · 1 need voice review')).toBeTruthy();
+ expect(screen.getByText('Review voice')).toBeTruthy();
+ expect(screen.getByText('Manual voice')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Detect & assign voices'}));
+ expect(detect).toHaveBeenCalledOnce();
+ fireEvent.change(screen.getByLabelText('Voice line 1'),{target:{value:'mother'}});
+ expect(edit).toHaveBeenCalledWith('a',{voice:'mother'});
+ rerender(<SubtitleTable rows={rows} voices={voices} onDetect={detect} busy/>);
+ expect(screen.getByRole('button',{name:'Detect & assign voices'}).disabled).toBe(true);
+});

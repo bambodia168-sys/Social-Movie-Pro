@@ -20,7 +20,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.3")
+app = FastAPI(title="Social Movie Pro", version="0.3.4")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -66,7 +66,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.3"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.4"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -270,6 +270,45 @@ def rendered_subtitles(job_id: str, authorization: str | None = Header(None)):
     if row["subtitle_mode"] != "khmer" or not path.is_file(): return []
     return [{"start": r["start"], "end": r["end"], "khmer": r["text"]} for r in parse_srt(path.read_text(encoding="utf-8"))]
 
+@app.post("/subtitles/{job_id}/detect-voices")
+async def detect_voices(job_id: str, authorization: str | None=Header(None)):
+    auth(authorization)
+    if active or queue_state["worker"] is not None or models_busy():
+        raise HTTPException(409,"Wait for active processing")
+    from speaker_suggestions import suggest, casting_prefix, can_assign
+    with connection() as db:
+        job=db.execute("SELECT j.*,p.output_dir FROM jobs j JOIN projects p ON p.id=j.project_id WHERE j.id=?",(job_id,)).fetchone()
+        if not job or job["status"] in ("completed","running"): raise HTTPException(409,"Episode is missing or locked")
+        rows=[dict(r) for r in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start,id",(job_id,))]
+    if not rows: raise HTTPException(400,"Import or transcribe dialogue first")
+    source=Path(job["source_path"])
+    if not source.is_file(): raise HTTPException(404,"Source video missing")
+    work=Path(job["output_dir"])/job_id
+    stem=work/"separated"/"htdemucs"/"original"/"vocals.wav"
+    marker=work/"source.json"
+    stat=source.stat()
+    if marker.is_file() and marker.read_text(encoding="utf-8")==f"{stat.st_size}:{stat.st_mtime_ns}" and stem.is_file(): source=stem
+    active.add(job_id)
+    try:
+        def checkpoint():
+            if job_id in cancel_requested: raise JobCancelled()
+        results=await asyncio.to_thread(suggest,source,rows,casting_prefix(dict(job)),checkpoint)
+        checkpoint()
+        with connection() as db:
+            for row in results:
+                if not can_assign(row): continue
+                db.execute("""UPDATE segments SET speaker=?,voice=?,cast_origin=?,cast_confidence=?,cast_note=?
+                    WHERE id=? AND job_id=? AND approved=0 AND cast_origin!='manual'""",
+                    (row["speaker"],row["voice"],row.get("cast_origin","unassigned"),row.get("cast_confidence"),row.get("cast_note"),row["id"],job_id))
+        return {"assigned":sum(r.get("cast_origin")=="auto" for r in results),"review":sum(r.get("cast_confidence")=="low" for r in results),"preserved":sum(not can_assign(r) for r in results)}
+    except JobCancelled:
+        with connection() as db:
+            db.execute("UPDATE jobs SET status='cancelled',stage='cancelled' WHERE id=?",(job_id,))
+        raise HTTPException(409,"Voice detection cancelled")
+    finally:
+        cancel_requested.discard(job_id)
+        active.discard(job_id)
+
 @app.patch("/subtitles/{job_id}")
 def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: str | None = Header(None)):
     auth(authorization)
@@ -286,6 +325,8 @@ def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: st
             if previous is None: raise HTTPException(404,"Segment missing")
             if fields.get("end",previous["end"]) <= fields.get("start",previous["start"]): raise HTTPException(400,"Invalid timeline")
             if any(k in fields for k in ("khmer","voice","speaker","start","end")) and "approved" not in fields: fields["approved"]=0
+            if "speaker" in fields or "voice" in fields:
+                fields.update(cast_origin="manual",cast_confidence=None,cast_note=None)
             if "speaker" in fields and "voice" not in fields:
                 cast=db.execute("SELECT c.voice FROM cast c JOIN jobs j ON j.project_id=c.project_id WHERE j.id=? AND c.speaker=?",(job_id,fields["speaker"])).fetchone()
                 if cast: fields["voice"]=cast["voice"]
@@ -305,7 +346,7 @@ async def execute(jid):
                 for s in rows:
                     memory=db.execute("SELECT khmer FROM translation_memory WHERE project_id=? AND chinese=?",(job["project_id"],s["chinese"])).fetchone()
                     if memory: s["khmer"]=memory["khmer"]
-                    db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer,speaker,voice) VALUES (?,?,?,?,?,?,?,?)", (str(uuid.uuid4()),jid,s["start"],s["end"],s["chinese"],s["khmer"],s.get("speaker","SPEAKER_001"),s.get("voice","male")))
+                    db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer,speaker,voice,cast_origin,cast_confidence,cast_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (str(uuid.uuid4()),jid,s["start"],s["end"],s["chinese"],s["khmer"],s.get("speaker","SPEAKER_001"),s.get("voice","male"),s.get("cast_origin","unassigned"),s.get("cast_confidence"),s.get("cast_note")))
                 return [dict(x) for x in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start",(jid,))]
         def report(stage,progress):
             if jid in cancel_requested: raise JobCancelled()
@@ -314,7 +355,7 @@ async def execute(jid):
         with connection() as db:
             db.execute("UPDATE segments SET timing_warning=NULL WHERE job_id=?", (jid,))
             for segment in result.get("segments",[]):
-                if segment.get("id"): db.execute("UPDATE segments SET khmer=?,approved=? WHERE id=? AND job_id=?",(segment["khmer"],segment.get("approved",0),segment["id"],jid))
+                if segment.get("id"): db.execute("UPDATE segments SET khmer=?,approved=?,speaker=?,voice=?,cast_origin=?,cast_confidence=?,cast_note=? WHERE id=? AND job_id=?",(segment["khmer"],segment.get("approved",0),segment.get("speaker","SPEAKER_001"),segment.get("voice","male"),segment.get("cast_origin","unassigned"),segment.get("cast_confidence"),segment.get("cast_note"),segment["id"],jid))
             if result.get("review_required"):
                 issues = result.get("timing_issues", [])
                 for issue in issues:
@@ -480,7 +521,7 @@ def set_cast(project_id: str, entry: CastEntry, authorization: str|None=Header(N
         if not db.execute("SELECT 1 FROM projects WHERE id=?",(project_id,)).fetchone(): raise HTTPException(404,"Project missing")
         db.execute("INSERT INTO cast VALUES (?,?,?) ON CONFLICT(project_id,speaker) DO UPDATE SET voice=excluded.voice",(project_id,entry.speaker,entry.voice))
         # Apply only to unapproved segments of inactive jobs; never replace locked approvals.
-        db.execute("""UPDATE segments SET voice=? WHERE speaker=? AND approved=0 AND job_id IN
+        db.execute("""UPDATE segments SET voice=?,cast_origin='manual',cast_confidence=NULL,cast_note=NULL WHERE speaker=? AND approved=0 AND job_id IN
             (SELECT id FROM jobs WHERE project_id=? AND status NOT IN ('running','completed'))""",(entry.voice,entry.speaker,project_id))
     return entry.model_dump()
 

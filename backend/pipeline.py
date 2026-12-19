@@ -11,6 +11,7 @@ from quality import validate_output
 from model_manager import installed
 from subtitles import export_srt
 from dialogue_quality import translation_problem
+from speaker_suggestions import casting_prefix
 import hashlib
 import json
 from voice_engines import VoiceSession, cache_identity, preflight
@@ -194,10 +195,9 @@ async def _process_job(job, segments, report, save_segments, voice_session):
             segments=await asyncio.to_thread(transcribe,vocals,job.get("whisper_size","medium"),"cpu")
         if not segments:
             raise ValueError("No Chinese speech was detected. Check the source audio or import a subtitle file.")
-        if job.get("mode")!="auto":
-            from speaker_suggestions import suggest
-            try: segments=await asyncio.to_thread(suggest,vocals,segments)
-            except (OSError,ValueError,subprocess.SubprocessError): pass
+        from speaker_suggestions import suggest
+        report("detecting_voices", .42)
+        segments=await asyncio.to_thread(suggest,vocals,segments,casting_prefix(job),lambda:report("detecting_voices",.42))
         report("translating", 0.47)
         translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for s, kh in zip(segments, translations): s["khmer"] = kh
@@ -205,6 +205,10 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         if save_segments: segments=save_segments(segments)
         if job.get("mode") != "auto":
             return {"review_required": True, "segments": segments}
+    if any(s.get("cast_origin")=="unassigned" and not s.get("approved") for s in segments):
+        from speaker_suggestions import suggest
+        report("detecting_voices", .42)
+        segments=await asyncio.to_thread(suggest,vocals,segments,casting_prefix(job),lambda:report("detecting_voices",.42))
     if segments and any(not s.get("khmer", "").strip() for s in segments) and all(s.get("chinese", "").strip() for s in segments):
         report("translating", .47)
         translations=await asyncio.to_thread(translate,[s["chinese"] for s in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))

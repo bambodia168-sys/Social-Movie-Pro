@@ -49,6 +49,12 @@ def init():
         segment_columns = {row[1] for row in db.execute("PRAGMA table_info(segments)")}
         if "timing_warning" not in segment_columns:
             db.execute("ALTER TABLE segments ADD COLUMN timing_warning TEXT")
+        if "cast_origin" not in segment_columns:
+            db.execute("ALTER TABLE segments ADD COLUMN cast_origin TEXT NOT NULL DEFAULT 'unassigned'")
+            db.execute("UPDATE segments SET cast_origin='manual' WHERE (speaker!='SPEAKER_001' OR voice!='male') AND speaker NOT LIKE 'Suggested group %'")
+        for key in ("cast_confidence","cast_note"):
+            if key not in segment_columns:
+                db.execute(f"ALTER TABLE segments ADD COLUMN {key} TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS cast (project_id TEXT NOT NULL, speaker TEXT NOT NULL, voice TEXT NOT NULL, PRIMARY KEY(project_id,speaker))")
         db.execute("CREATE TABLE IF NOT EXISTS translation_memory (project_id TEXT NOT NULL, chinese TEXT NOT NULL, khmer TEXT NOT NULL, PRIMARY KEY(project_id,chinese))")
         db.execute("UPDATE jobs SET status='interrupted', stage='interrupted' WHERE status='running'")
