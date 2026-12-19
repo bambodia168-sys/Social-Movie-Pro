@@ -20,3 +20,12 @@ def translation_problem(row):
     if re.search(r"[㐀-鿿𠀀-𯨟]", source) and not re.search(r"[ក-អ]", text):
         return "Chinese dialogue has no Khmer letters; check the translation."
     return None
+
+def is_translation_warning(message):
+    return bool(message and any(marker in message for marker in (
+        "Khmer translation", "Repeated translation", "no Khmer letters"
+    )))
+
+def translation_warning(row, line):
+    problem = translation_problem(row)
+    return f"Line {line}: {problem} Replace the Khmer text before rendering." if problem else None

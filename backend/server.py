@@ -7,6 +7,7 @@ import mimetypes
 import json
 from voice_engines import PROFILES, runtime_status, VoiceSession, preflight
 from subtitles import parse_srt, export_srt
+from dialogue_quality import translation_problem, translation_warning, is_translation_warning
 from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,7 +21,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.6")
+app = FastAPI(title="Social Movie Pro", version="0.3.7")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -63,10 +64,14 @@ def announce(job_id, stage, progress):
 @app.on_event("startup")
 def startup():
     init()
+    # Repair legacy stale translation warnings after upgrading without changing timing flags.
+    with connection() as db:
+        for job in db.execute("SELECT id FROM jobs WHERE status='awaiting_review' AND stage='timing_review'").fetchall():
+            reconcile_review(db, job["id"])
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.6"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.7"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -308,6 +313,30 @@ async def detect_voices(job_id: str, authorization: str | None=Header(None)):
         cancel_requested.discard(job_id)
         active.discard(job_id)
 
+def reconcile_review(db, job_id, edited_ids=()):
+    rows=db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start,id",(job_id,)).fetchall()
+    warnings=[]
+    for index,row in enumerate(rows,1):
+        old=row["timing_warning"]
+        if is_translation_warning(old) or row["id"] in edited_ids:
+            new=translation_warning(dict(row),index)
+            # A corrected translation is not proof that audio now fits its slot.
+            if new is None and old and not is_translation_warning(old):
+                new=old
+            if new != old:
+                db.execute("UPDATE segments SET timing_warning=? WHERE id=? AND job_id=?",(new,row["id"],job_id))
+            old=new
+        if old: warnings.append(old)
+    job=db.execute("SELECT status,stage FROM jobs WHERE id=?",(job_id,)).fetchone()
+    if job and job["status"]=="awaiting_review" and (job["stage"]=="timing_review" or warnings):
+        translation_count=sum(is_translation_warning(w) for w in warnings)
+        timing_count=len(warnings)-translation_count
+        parts=[]
+        if translation_count: parts.append(f"{translation_count} dialogue line(s) need translation review.")
+        if timing_count: parts.append(f"{timing_count} dialogue line(s) need timing review.")
+        db.execute("UPDATE jobs SET stage='timing_review', error=? WHERE id=?",
+                   (" ".join(parts) or None,job_id))
+
 @app.patch("/subtitles/{job_id}")
 def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: str | None = Header(None)):
     auth(authorization)
@@ -315,10 +344,12 @@ def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: st
         if job_id in active: raise HTTPException(409,"Cannot edit running episode")
         job=db.execute("SELECT status FROM jobs WHERE id=?",(job_id,)).fetchone()
         if not job or job["status"]=="completed": raise HTTPException(409,"Episode is missing or completed")
+        edited_ids=set()
         for item in changes:
             fields = item.model_dump(exclude_none=True, exclude={"id"})
             if not fields: continue
             if "voice" in fields and fields["voice"] not in VOICES: raise HTTPException(400, "Unknown voice")
+            if "khmer" in fields: edited_ids.add(item.id)
             if "approved" in fields: fields["approved"] = int(fields["approved"])
             previous=db.execute("SELECT * FROM segments WHERE id=? AND job_id=?",(item.id,job_id)).fetchone()
             if previous is None: raise HTTPException(404,"Segment missing")
@@ -331,6 +362,7 @@ def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: st
                 if cast: fields["voice"]=cast["voice"]
             sql = ", ".join(f"{key}=?" for key in fields)
             db.execute(f"UPDATE segments SET {sql} WHERE id=? AND job_id=?", (*fields.values(), item.id, job_id))
+        reconcile_review(db, job_id, edited_ids)
     return {"updated": len(changes)}
 
 async def execute(jid):
@@ -502,13 +534,12 @@ def approve_job(job_id: str, authorization: str | None=Header(None)):
         if not job or job["status"] not in ("awaiting_review","failed","ready"): raise HTTPException(409,"Episode is not awaiting review")
         rows=db.execute("SELECT * FROM segments WHERE job_id=?",(job_id,)).fetchall()
         if not rows or any(not r["khmer"].strip() for r in rows): raise HTTPException(400,"Missing translated dialogue")
-        from dialogue_quality import is_repetitive
-        if any(is_repetitive(r["khmer"]) for r in rows): raise HTTPException(400,"Repeated translation detected; correct these lines or process again.")
+        if any(translation_problem(dict(r)) for r in rows): raise HTTPException(400,"Invalid Khmer translation detected; correct the flagged lines before approving.")
         project_id=db.execute("SELECT project_id FROM jobs WHERE id=?",(job_id,)).fetchone()[0]
         for row in rows:
             if row["chinese"].strip(): db.execute("INSERT INTO translation_memory VALUES (?,?,?) ON CONFLICT(project_id,chinese) DO UPDATE SET khmer=excluded.khmer",(project_id,row["chinese"],row["khmer"]))
         db.execute("UPDATE segments SET approved=1 WHERE job_id=?",(job_id,))
-        db.execute("UPDATE jobs SET status='ready',stage='ready' WHERE id=?",(job_id,))
+        db.execute("UPDATE jobs SET status='ready',stage='ready',error=NULL WHERE id=?",(job_id,))
     return {"status":"ready"}
 
 @app.post("/batch/cancel/{job_id}")

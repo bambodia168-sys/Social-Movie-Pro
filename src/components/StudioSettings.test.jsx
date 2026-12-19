@@ -167,3 +167,30 @@ it('uses the same brand image in the startup splash and studio header',async()=>
  expect(document.querySelector('[data-brand="splash"]')).toBeNull();
  expect(document.querySelector('[data-brand="studio"]')).not.toBeNull();
 });
+
+it('shows translation-specific retry and retains retry after saved warnings clear',()=>{
+ const retry=vi.fn(),row={id:'a',start:0,end:2,khmer:'នាង',chinese:'小姐'};
+ const {rerender}=render(<SubtitleTable rows={[{...row,timing_warning:'Chinese dialogue has no Khmer letters'}]} voices={{}} onRetry={retry} reviewReady/>);
+ fireEvent.click(screen.getByText('Save & retry translation'));
+ expect(retry).toHaveBeenCalledOnce();
+ fireEvent.click(screen.getByText('Show flagged lines only'));
+ rerender(<SubtitleTable rows={[row]} voices={{}} onRetry={retry} reviewReady/>);
+ expect(screen.getByText('Translation warnings cleared — ready to retry')).toBeTruthy();
+ expect(document.getElementById('dialogue-a')).not.toBeNull();
+ fireEvent.click(screen.getByText('Retry processing'));
+ expect(retry).toHaveBeenCalledTimes(2);
+ rerender(<SubtitleTable rows={[row]} voices={{}} onRetry={retry} reviewReady reviewMode/>);
+ expect(screen.getByText('Save, approve & retry')).toBeTruthy();
+});
+
+it('provides guarded runtime setup on both platforms',async()=>{
+ const {runtimeSetup}=await import('../services/runtime-setup.mjs');
+ const mac=runtimeSetup('Darwin');
+ expect(mac).toContain('command -v python3.11');
+ expect(mac).toContain('command -v python3.12');
+ expect(mac).toContain('&&');
+ expect(mac).toContain('Install Python 3.11 from python.org');
+ const windows=runtimeSetup('Windows');
+ expect(windows).toContain('Get-Command py');
+ expect(windows).toContain('$LASTEXITCODE -ne 0');
+});

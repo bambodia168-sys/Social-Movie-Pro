@@ -21,7 +21,7 @@ export async function request(endpoint, options = {}) {
       const body=await response.text();
       let message=body;
       try { const payload=JSON.parse(body); if(typeof payload.detail==='string')message=payload.detail; } catch {}
-      throw new Error(`${endpoint}: ${message.slice(0,500)||response.status}`);
+      throw new Error(message.slice(0,500)||`Request failed (${response.status})`);
     }
     return response.json();
   }

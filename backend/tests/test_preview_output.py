@@ -34,6 +34,33 @@ class PreviewOutputTests(unittest.TestCase):
         self.assertTrue(translation_problem({"chinese":"你好","khmer":""}))
         self.assertIsNone(translation_problem({"chinese":"你好","khmer":"សួស្តី"}))
 
+    def test_saved_khmer_clears_only_translation_review(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(database,"DATABASE",Path(d)/"db"):
+            database.init()
+            with database.connection() as db:
+                db.execute("INSERT INTO projects (id,name,source_dir,output_dir) VALUES ('p','p',?,?)",(d,d))
+                db.execute("INSERT INTO jobs (id,project_id,source_path,output_path,status,stage,error) VALUES ('j','p','source','out','awaiting_review','timing_review','old')")
+                db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer,timing_warning) VALUES ('a','j',0,2,'小姐','Hello','Line 1: Chinese dialogue has no Khmer letters; check the translation.')")
+                db.execute("INSERT INTO segments (id,job_id,start,end,chinese,khmer,timing_warning) VALUES ('b','j',2,3,'你好','សួស្តី','Line 2: Khmer speech does not fit')")
+            token="Bearer "+server.TOKEN
+            server.update_subtitles("j",[server.SegmentPatch(id="a",khmer="នាង")],token)
+            with database.connection() as db:
+                self.assertIsNone(db.execute("SELECT timing_warning FROM segments WHERE id='a'").fetchone()[0])
+                self.assertIn("does not fit",db.execute("SELECT timing_warning FROM segments WHERE id='b'").fetchone()[0])
+                self.assertEqual(db.execute("SELECT error FROM jobs WHERE id='j'").fetchone()[0],"1 dialogue line(s) need timing review.")
+            server.update_subtitles("j",[server.SegmentPatch(id="a",khmer="Hello")],token)
+            with self.assertRaises(HTTPException):
+                server.approve_job("j",token)
+            # A saved correction from an older build is also repaired during startup.
+            with database.connection() as db:
+                db.execute("UPDATE segments SET khmer='នាង' WHERE id='a'")
+                db.execute("UPDATE segments SET timing_warning=NULL WHERE id='b'")
+            server.startup()
+            with database.connection() as db:
+                job=db.execute("SELECT status,stage,error FROM jobs WHERE id='j'").fetchone()
+                self.assertEqual(tuple(job),("awaiting_review","timing_review",None))
+            self.assertEqual(server.approve_job("j",token),{"status":"ready"})
+
     def test_tls_keeps_certificate_verification(self):
         context=_download_tls_context()
         self.assertEqual(context.verify_mode,ssl.CERT_REQUIRED)
