@@ -37,7 +37,7 @@ function startBackend() {
 }
 function windowCreate() {
   window = new BrowserWindow({ width: 1480, height: 940, minWidth: 1000, minHeight: 650,
-    backgroundColor: '#0b1120', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+    backgroundColor: '#0b1120', icon: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', 'assets'), 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
   if(app.isPackaged) window.webContents.session.webRequest.onHeadersReceived((details,callback)=>{
     if(details.resourceType==='mainFrame')callback({responseHeaders:{...details.responseHeaders,'Content-Security-Policy':["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' http://127.0.0.1:8765 data:; connect-src 'self' http://127.0.0.1:8765 ws://127.0.0.1:5173; font-src 'self'; object-src 'none'; base-uri 'none'"]}}); else callback({responseHeaders:details.responseHeaders});
   });
@@ -99,7 +99,7 @@ app.whenReady().then(() => {
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (window.isDestroyed()) throw Error('Studio window closed during smoke test');
         const ready = await window.webContents.executeJavaScript(
-          "document.body.innerText.includes('Social Movie Pro') && document.body.innerText.includes('Backend connected')"
+          "document.body.innerText.includes('Social Movie Pro') && document.body.innerText.includes('Backend connected') && !!document.querySelector('[data-brand=studio]')?.naturalWidth"
         ).catch(() => false);
         if (ready) {
           console.log('Packaged Electron UI and authenticated API smoke passed.');

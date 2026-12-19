@@ -1,6 +1,6 @@
 {
   "name": "social-movie-pro",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Desktop Chinese-to-Khmer dubbing studio with persistent batch episode processing",
   "author": {
     "name": "Samith Ton",
@@ -53,6 +53,10 @@
     ],
     "extraResources": [
       {
+        "from": "assets/icon.png",
+        "to": "icon.png"
+      },
+      {
         "from": "docs/V0.3.0.md",
         "to": "docs/V0.3.0.md"
       },
@@ -85,7 +89,10 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico"
     },
     "mac": {
       "target": [

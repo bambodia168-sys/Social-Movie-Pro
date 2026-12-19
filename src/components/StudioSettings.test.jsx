@@ -142,3 +142,20 @@ it('offers automatic casting and preserves visible manual voice labels',()=>{
  rerender(<SubtitleTable rows={rows} voices={voices} onDetect={detect} busy/>);
  expect(screen.getByRole('button',{name:'Detect & assign voices'}).disabled).toBe(true);
 });
+
+it('uses the same brand image in the startup splash and studio header',async()=>{
+ const initial=request.getMockImplementation();
+ let release;
+ const gate=new Promise(resolve=>{release=resolve});
+ request.mockImplementation(async path=>{await gate;return initial(path)});
+ render(<App/>);
+ const splash=document.querySelector('[data-brand="splash"]');
+ const studio=document.querySelector('[data-brand="studio"]');
+ expect(splash).not.toBeNull();
+ expect(studio).not.toBeNull();
+ expect(splash.getAttribute('src')).toBe(studio.getAttribute('src'));
+ release();
+ await screen.findByText('Backend connected');
+ expect(document.querySelector('[data-brand="splash"]')).toBeNull();
+ expect(document.querySelector('[data-brand="studio"]')).not.toBeNull();
+});
