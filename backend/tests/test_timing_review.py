@@ -103,3 +103,74 @@ def test_auto_rate_retry(tmp_path):
     assert result["output"]=="out"
     assert 20 in boosts
     assert rows[0]["end"]==.5
+
+def test_reflow_uses_preceding_silence_and_preserves_length():
+    rows=[{"start":1,"end":2},{"start":2,"end":3},{"start":3.2,"end":4}]
+    lengths=[.4,2.,1.2]
+    plan=audio_sync.reflow_dialogue(rows,lengths,4.)
+    assert plan is not None
+    assert plan[1][0]<2
+    assert all(d/slot<=1.30 for d,(start,slot) in zip(lengths,plan))
+    assert all(start+slot<=next_start+1e-8 for (start,slot),(next_start,_) in zip(plan,plan[1:]))
+    assert all(start>=0 and start+slot<=4.+1e-8 for start,slot in plan)
+    assert rows[1]["start"]==2
+
+def test_reflow_impossible_without_dialogue_loss():
+    assert audio_sync.reflow_dialogue([{"start":0,"end":.5},{"start":.5,"end":1}], [4.,4.],1.) is None
+
+def test_auto_reflow_pipeline(tmp_path):
+    source=tmp_path/"source.mp4"; source.touch()
+    job={"id":"job","source_path":str(source),"output_dir":str(tmp_path),"output_path":str(tmp_path/"out.mp4"),"mode":"auto","consent":1,"auto_timing":True}
+    rows=[{"id":"first","start":1,"end":2,"khmer":"សួស្តី","voice":"male"},{"id":"second","start":2,"end":3,"khmer":"ល្អ","voice":"male"},{"id":"third","start":3.2,"end":4,"khmer":"បាទ","voice":"male"}]
+    async def speak(text,wav,voice,rate_boost=0):
+        wav.parent.mkdir(parents=True,exist_ok=True)
+        wav.write_text(str(2.0 if text=="ល្អ" else 1.2 if text=="បាទ" else .4))
+    def length(path):
+        path=Path(path)
+        return float(path.read_text()) if path.suffix==".wav" and path.exists() else 4.
+    def normalize(wav,out,slot):
+        if length(wav)/slot>1.30: raise audio_sync.TimingOverflow("too long")
+        out.parent.mkdir(parents=True,exist_ok=True);out.write_text(str(min(length(wav),slot)))
+    stages=[]
+    with patch.object(pipeline,"extract"),patch.object(pipeline,"separate",return_value=("vocals","bg")),patch.object(pipeline,"speak",speak),patch.object(pipeline,"duration",length),patch.object(pipeline,"normalize_segment",side_effect=normalize),patch.object(pipeline,"mix_timeline") as mix,patch.object(pipeline,"render",return_value="out"):
+        result=asyncio.run(pipeline.process_job(job,rows,lambda stage,progress:stages.append(stage)))
+    assert result["output"]=="out"
+    assert "reflowing_timeline" in stages
+    clips=mix.call_args.args[1]
+    assert clips[1][1]<2
+    assert len(clips)==3
+    assert rows[1]["start"]==2
+
+def test_trim_only_digital_edge_padding(tmp_path):
+    import wave, struct
+    raw=tmp_path/"raw.wav"; trimmed=tmp_path/"trim.wav"
+    rate=8000
+    samples=[0]*4000+[1500]*2000+[0]*1600+[-1500]*2000+[0]*4000
+    with wave.open(str(raw),"wb") as w:
+        w.setparams((1,2,rate,0,"NONE","not compressed"))
+        w.writeframes(struct.pack("<"+"h"*len(samples),*samples))
+    assert audio_sync.trim_digital_padding(raw,trimmed)==trimmed
+    with wave.open(str(trimmed),"rb") as r:
+        result=struct.unpack("<"+"h"*r.getnframes(),r.readframes(r.getnframes()))
+    assert result.count(1500)==2000 and result.count(-1500)==2000
+    first=result.index(1500); last=result.index(-1500)
+    assert last-first==3600
+    assert audio_sync.duration(trimmed)<audio_sync.duration(raw)
+
+def test_real_reflow_ffmpeg_nonoverlap(tmp_path):
+    import subprocess
+    rows=[{"start":1,"end":2},{"start":2,"end":3},{"start":3.2,"end":4}]
+    raw=[]
+    for i,d in enumerate([.4,2.,1.2]):
+        path=tmp_path/f"voice{i}.wav"
+        subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"sine=f=440:d={d}",str(path)],check=True)
+        raw.append(path)
+    plan=audio_sync.reflow_dialogue(rows,[audio_sync.duration(p) for p in raw],4.)
+    assert plan is not None
+    ends=[]
+    for i,(start,slot) in enumerate(plan):
+        out=tmp_path/f"aligned{i}.wav"
+        audio_sync.normalize_segment(raw[i],out,slot)
+        ends.append(start+audio_sync.duration(out))
+    assert all(end<=plan[i+1][0]+.001 for i,end in enumerate(ends[:-1]))
+    assert ends[-1]<=4.001

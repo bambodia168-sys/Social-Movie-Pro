@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 from config import FFMPEG, FFPROBE, MODELS
-from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED
+from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_digital_padding
 
 from voices import VOICES
 from quality import validate_output
@@ -236,6 +236,7 @@ async def _process_job(job, segments, report, save_segments, voice_session):
     clips = []
     timing_issues = []
     export_segments = []
+    prepared = []
     for i, s in enumerate(segments):
         report("generating_voices", 0.50 + 0.30 * i / max(1, len(segments)))
         key=cache_identity(job,s.get("voice","male"),s["khmer"])
@@ -246,6 +247,12 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         actual = await asyncio.to_thread(duration, wav)
         original_slot = s["end"] - s["start"]
         available = available_slot(segments, i, source_duration)
+        async def trim_if_needed(path, length):
+            if not job.get("auto_timing", False) or length <= available * MAX_SPEECH_SPEED:
+                return path, length
+            trimmed = await asyncio.to_thread(trim_digital_padding, path, path.with_name(path.stem+"-trim.wav"))
+            return trimmed, await asyncio.to_thread(duration, trimmed) if trimmed != path else length
+        wav, actual = await trim_if_needed(wav, actual)
         # Keep original timing when possible; borrow only the minimum safe gap
         # needed, with a small allowance for FFmpeg atempo rounding.
         slot = original_slot
@@ -258,11 +265,13 @@ async def _process_job(job, segments, report, save_segments, voice_session):
                 if not valid_audio(faster):
                     await voice_session.speak(s["khmer"], faster, s.get("voice","male"), rate_boost=boost)
                 candidate_duration = await asyncio.to_thread(duration, faster)
+                faster, candidate_duration = await trim_if_needed(faster, candidate_duration)
                 if candidate_duration < actual:
                     wav, actual = faster, candidate_duration
                 if actual <= available * MAX_SPEECH_SPEED:
                     break
             slot = min(available, max(original_slot, actual / MAX_SPEECH_SPEED + .035))
+        prepared.append((wav, actual, synced))
         try:
             await asyncio.to_thread(normalize_segment, wav, synced, slot)
         except TimingOverflow:
@@ -277,6 +286,29 @@ async def _process_job(job, segments, report, save_segments, voice_session):
                 continue
         clips.append((synced, s["start"]))
         export_segments.append(dict(s, end=min(source_duration, max(s["end"], s["start"]+await asyncio.to_thread(duration, synced)))))
+    if timing_issues and job.get("auto_timing", False):
+        report("reflowing_timeline", 0.80)
+        plan = reflow_dialogue(segments, [item[1] for item in prepared], source_duration)
+        if plan is not None:
+            recovered, recovered_subtitles = [], []
+            for i, (start, slot) in enumerate(plan):
+                wav, actual, synced = prepared[i]
+                try:
+                    await asyncio.to_thread(normalize_segment, wav, synced, slot)
+                    measured = await asyncio.to_thread(duration, synced)
+                    # Do not publish an overlap or a clip outside the picture.
+                    if measured > slot + .001:
+                        raise TimingOverflow("Audio alignment exceeds planned interval")
+                except TimingOverflow:
+                    break
+                recovered.append((synced, start))
+                recovered_subtitles.append(dict(segments[i], start=start, end=min(source_duration, start+measured)))
+            else:
+                clips, export_segments = recovered, recovered_subtitles
+                timing_issues = []
+        if timing_issues:
+            for issue in timing_issues:
+                issue["message"] += " Nearby timing redistribution could not safely fit all dialogue."
     if timing_issues:
         return {"review_required": True, "segments": segments, "timing_issues": timing_issues}
 

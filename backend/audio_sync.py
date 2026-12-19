@@ -37,6 +37,10 @@ def normalize_segment(source, output, slot_seconds, max_speed=MAX_SPEECH_SPEED):
     if speed > max_speed + 1e-6:
         raise TimingOverflow(f"Speech needs {speed:.2f}x compression (> {max_speed:.2f}x); manual review required")
     Path(output).parent.mkdir(parents=True, exist_ok=True)
+    # Leave a small rounding margin when acceleration is needed. Never
+    # exceed the cap, even on very short clips.
+    if speed > 1:
+        speed = min(max_speed, actual / max(slot_seconds - .025, slot_seconds * .97))
     filters = [f"atempo={max(1.0, speed):.6f}"] if speed > 1 else []
     filters.extend(["aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"])
     run([FFMPEG, "-y", "-i", source, "-af", ",".join(filters), "-acodec", "pcm_s16le", output])
@@ -109,3 +113,100 @@ def waveform(path, bins=320):
         process.stdout.close()
     peak=max(peaks) or 1
     return {"duration":seconds,"peaks":[round(v/peak,3) for v in peaks]}
+
+# Reflow is a second pass only; ordinary clips keep their original positions.
+MAX_EARLY_SHIFT = 0.85
+MAX_LATE_SHIFT = 1.5
+ALIGN_HEADROOM = .04
+
+def reflow_dialogue(segments, lengths, video_duration):
+    """Find a bounded, ordered, nonoverlapping layout for all spoken clips.
+
+    The minimum length includes headroom for atempo's sample rounding. Never
+    extend the picture or alter the user-authored source timestamps. Return
+    None if no complete layout exists with these bounds.
+    """
+    import math
+    if len(segments) != len(lengths) or not math.isfinite(video_duration) or video_duration <= 0:
+        raise ValueError("Invalid timing inputs")
+    if not segments:
+        return []
+    if any(not math.isfinite(d) or d <= 0 for d in lengths):
+        raise ValueError("Invalid speech duration")
+    order = sorted(range(len(segments)), key=lambda i: (segments[i]["start"], i))
+    least = [min(d, d / MAX_SPEECH_SPEED + ALIGN_HEADROOM) for d in lengths]
+    earliest = [max(0., s["start"] - MAX_EARLY_SHIFT) for s in segments]
+    latest_end = [min(video_duration, s["end"] + MAX_GAP_EXTENSION) for s in segments]
+    latest_start = [0.] * len(segments)
+    boundary = video_duration
+    for i in reversed(order):
+        latest_start[i] = min(segments[i]["start"] + MAX_LATE_SHIFT,
+                              latest_end[i] - least[i], boundary - least[i])
+        if latest_start[i] < earliest[i] - 1e-8:
+            return None
+        boundary = latest_start[i]
+    starts = [0.] * len(segments)
+    cursor = 0.
+    for i in order:
+        starts[i] = max(cursor, earliest[i], min(segments[i]["start"], latest_start[i]))
+        if starts[i] > latest_start[i] + 1e-8:
+            return None
+        cursor = starts[i] + least[i]
+    result = [None] * len(segments)
+    for pos, i in enumerate(order):
+        boundary = starts[order[pos+1]] if pos+1 < len(order) else video_duration
+        slot = min(lengths[i], latest_end[i]-starts[i], boundary-starts[i])
+        if slot < least[i] - 1e-8:
+            return None
+        result[i] = (starts[i], slot)
+    return result
+
+def trim_digital_padding(source, output):
+    """Remove only near-zero *edge* samples, keeping 80 ms of safety padding.
+
+    No internal pauses or voiced samples are removed. Unsupported WAV files
+    stay untouched; the raw TTS checkpoint is never overwritten.
+    """
+    import array
+    import sys
+    import wave
+    try:
+        with wave.open(str(source), "rb") as reader:
+            if reader.getsampwidth() != 2 or reader.getcomptype() != "NONE":
+                return source
+            rate, channels, total = reader.getframerate(), reader.getnchannels(), reader.getnframes()
+            if not rate or not total or not channels:
+                return source
+            block = max(1, rate // 100)
+            search = min(total // 2, rate * 2)
+            def quiet(position):
+                reader.setpos(position)
+                samples = array.array("h", reader.readframes(block))
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                return len(samples) == block * channels and max(map(abs, samples), default=0) <= 2
+            head = 0
+            while head + block <= search and quiet(head):
+                head += block
+            tail = 0
+            while tail + block <= search and quiet(total-tail-block):
+                tail += block
+            guard = int(.08 * rate)
+            start = max(0, head-guard)
+            end = total-max(0, tail-guard)
+            if start + total-end < int(.12*rate) or end-start < int(.15*rate):
+                return source
+            # No speech evidence in the middle: do not transform an all-silent clip.
+            if head+tail >= total-2*block:
+                return source
+        output = Path(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        tmp = output.with_suffix(".partial.wav")
+        try:
+            run([FFMPEG,"-y","-i",source,"-af",f"atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS","-c:a","pcm_s16le",tmp])
+            tmp.replace(output)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return output
+    except (OSError, EOFError, wave.Error, subprocess.CalledProcessError):
+        return source

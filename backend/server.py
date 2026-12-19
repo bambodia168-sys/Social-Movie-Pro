@@ -20,7 +20,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.1")
+app = FastAPI(title="Social Movie Pro", version="0.3.2")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -66,7 +66,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.1"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.2"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str):
@@ -301,7 +301,7 @@ async def execute(jid):
                 issues = result.get("timing_issues", [])
                 for issue in issues:
                     db.execute("UPDATE segments SET timing_warning=? WHERE id=? AND job_id=?", (issue["message"], issue["id"], jid))
-                message = f"{len(issues)} dialogue line(s) need timing review. Open the episode and edit the highlighted lines, then process again." if issues else None
+                message = f"{len(issues)} dialogue line(s) need timing review. Automatic recovery could not fit these lines safely. Open the episode to see each line’s measured speech and available time." if issues else None
                 db.execute("UPDATE jobs SET status='awaiting_review',stage=?,progress=?,error=? WHERE id=?", ("timing_review" if issues else "awaiting_review", .80 if issues else .50, message, jid))
             else:
                 db.execute("UPDATE jobs SET status='completed',stage='completed',progress=1,error=NULL WHERE id=?",(jid,))
