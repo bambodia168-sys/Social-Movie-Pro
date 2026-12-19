@@ -7,7 +7,7 @@ const profiles={
  balanced:{whisper_size:'small',device:'auto',tts_engine:'gguf'},
  professional:{whisper_size:'medium',device:'auto',tts_engine:'voxcpm'}
 };
-export default function StudioSettings({open,onClose,mode,setMode,consent,setConsent,outputFolder,defaultOutput,chooseOutput,resetOutput,importing,system,project,aiBusy,onSaveAI,t=x=>x}){
+export default function StudioSettings({open,onClose,mode,setMode,consent,setConsent,outputFolder,defaultOutput,chooseOutput,resetOutput,importing,system,project,aiBusy,onSaveAI,preferences={},setPreferences=()=>{},t=x=>x}){
  const ref=React.useRef(null);
  const [ai,setAI]=React.useState({profile:'standard',...profiles.standard});
  const [saving,setSaving]=React.useState(false),[feedback,setFeedback]=React.useState('');
@@ -33,7 +33,7 @@ export default function StudioSettings({open,onClose,mode,setMode,consent,setCon
    </section>
    <section className="settings-section">
     <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck size={16}/>{t('AI model and media permissions')}</h3>
-    <label className="flex items-start gap-3 text-sm text-slate-300 mt-3 leading-relaxed"><input type="checkbox" className="mt-1 accent-indigo-500 shrink-0" checked={consent} disabled={importing} onChange={e=>setConsent(e.target.checked)}/>{t('I understand that NLLB is for noncommercial use, model weights may download, and Edge TTS sends Khmer dialogue to an online provider. I have permission to process this media.')}</label>
+    <label className="flex items-start gap-3 text-sm text-slate-300 mt-3 leading-relaxed"><input type="checkbox" aria-label="AI model and media permissions" className="mt-1 accent-indigo-500 shrink-0" checked={consent} disabled={importing} onChange={e=>setConsent(e.target.checked)}/>{t('I understand that NLLB is for noncommercial use, model weights may download, and Edge TTS sends Khmer dialogue to an online provider. I have permission to process this media.')}</label>
    </section>
    <section className="settings-section">
     <h3 className="flex items-center gap-2 text-sm font-medium"><FolderOpen size={16}/>{t('Output folder')}</h3>
@@ -42,7 +42,7 @@ export default function StudioSettings({open,onClose,mode,setMode,consent,setCon
    </section>
    {system?.ai_settings&&<section className="settings-section">
     <h3 className="text-sm font-medium">{t('AI engine and performance')}</h3>{system.recommended_profile&&<p className="text-xs text-slate-400 mt-2">{t('Suggested starting profile')}: {system.recommended_profile==='lite'?t('Lite — low memory'):t('Standard')}</p>}
-    <label className="block text-xs mt-3">{t('Performance profile')}<select className="field mt-1" value={ai.profile} disabled={aiBusy||saving} onChange={e=>setAI({profile:e.target.value,...profiles[e.target.value]})}>
+    <label className="block text-xs mt-3">{t('Performance profile')}<select className="field mt-1" value={ai.profile} disabled={aiBusy||saving} onChange={e=>setAI({...ai,profile:e.target.value,...profiles[e.target.value]})}>
      <option value="standard">{t('Standard')}</option><option value="lite">{t('Lite — low memory')}</option><option value="balanced">{t('Balanced — experimental GGUF')}</option><option value="professional">{t('Professional — local neural')}</option>
     </select></label>
     <label className="block text-xs mt-3">{t('Khmer voice engine')}<select className="field mt-1" value={ai.tts_engine} disabled={aiBusy||saving} onChange={e=>setAI({...ai,tts_engine:e.target.value})}>
@@ -51,11 +51,17 @@ export default function StudioSettings({open,onClose,mode,setMode,consent,setCon
     <label className="block text-xs mt-3">{t('Speech recognition')}<select className="field mt-1" value={ai.whisper_size} disabled={aiBusy||saving} onChange={e=>setAI({...ai,whisper_size:e.target.value})}><option value="small">Whisper Small</option><option value="medium">Whisper Medium</option></select></label>
     <label className="block text-xs mt-3">{t('Hardware acceleration')}<select className="field mt-1" value={ai.device} disabled={aiBusy||saving} onChange={e=>setAI({...ai,device:e.target.value})}><option value="auto">{t('Automatic')}</option><option value="cpu">CPU</option></select></label>
     {ai.tts_engine!=='edge'&&<div className="mt-3 rounded-lg bg-slate-800 p-3 text-xs space-y-2"><p>{t('Optional runtime')}: {system.voice_runtimes?.[ai.tts_engine]?.runtime_present?t('Detected — not yet tested'):t('Not installed')}</p><p>{t('Model weights')}: {system.voice_runtimes?.[ai.tts_engine]?.weights_present?t('Installed'):t('Download in Model Manager')}</p><p className="break-all text-slate-400">{system.voice_runtimes?.[ai.tts_engine]?.runtime_path}</p><p>{t('See docs/V0.3.0.md for optional runtime setup. No automatic executable downloads.')}</p></div>}
+    <label className="flex gap-2 items-center mt-3 text-sm"><input type="checkbox" checked={ai.auto_timing!==false} disabled={aiBusy||saving} onChange={e=>setAI({...ai,auto_timing:e.target.checked})}/>{t('Automatic timing recovery')}</label><p className="text-xs text-slate-400 mt-1">Retry Edge voices at +20% and +40% when needed; never cut dialogue. Save or apply to a project.</p>
     <p className="mt-3 text-xs text-slate-400">{t('One episode at a time. Engine choices are saved per episode; no silent voice fallback.')}</p>
     <div className="flex flex-wrap gap-2 mt-3"><button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(false)}>{t('Save defaults for new imports')}</button>{project&&<button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(true)}>{t('Apply to unfinished episodes in selected project')}</button>}</div>
     {feedback&&<p className="text-xs mt-2" role="status">{feedback}</p>}
    </section>}
    {system&&<section className="settings-section"><h3 className="text-sm font-medium">{t('System performance')}</h3><p className="text-xs text-slate-400 mt-2 leading-relaxed">{system.platform} · {system.architecture} · {system.cpu_threads} CPU · {(system.free_disk_bytes/1e9).toFixed(1)} GB free {system.ram_bytes>0&&<> · {(system.ram_available_bytes/2**30).toFixed(1)}/{(system.ram_bytes/2**30).toFixed(1)} GiB RAM free · {system.cpu_percent}% CPU</>} {Object.entries(system.stage_devices||{}).map(([stage,d])=>' · '+stage+': '+d.toUpperCase())}</p></section>}
+   <section className="settings-section"><h3 className="font-medium text-sm">{t('Preview and workspace')}</h3>
+    {[['subtitles','Show subtitles'],['watermark','Show watermark preview'],['timeline','Show editing timeline']].map(([key,label])=><label key={key} className="flex justify-between gap-3 py-2 text-sm"><span>{t(label)}</span><input type="checkbox" checked={preferences[key]!==false} onChange={e=>setPreferences({...preferences,[key]:e.target.checked})}/></label>)}
+    <label className="block text-sm mt-2">{t('Subtitle language')}<select className="field mt-1" value={preferences.subtitleLanguage||'khmer'} onChange={e=>setPreferences({...preferences,subtitleLanguage:e.target.value})}><option value="khmer">ខ្មែរ</option><option value="chinese">中文</option></select></label>
+    <label className="block text-sm mt-2">{t('Subtitle size')}: {preferences.subtitleSize||16}px<input className="w-full" type="range" min="12" max="24" value={preferences.subtitleSize||16} onChange={e=>setPreferences({...preferences,subtitleSize:+e.target.value})}/></label>
+   </section>
    <footer className="settings-footer"><button className="action" onClick={onClose}>{t('Done')}</button></footer>
   </div>
  </dialog>

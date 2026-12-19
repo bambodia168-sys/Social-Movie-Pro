@@ -3,6 +3,8 @@ import React from 'react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import App from '../App.jsx';
+import {activeCaption} from '../services/subtitle-display.js';
+import SubtitleTable from './SubtitleTable.jsx';
 import {request} from '../services/api.js';
 
 vi.mock('../services/api.js',()=>({request:vi.fn(async path=>({
@@ -39,7 +41,7 @@ describe('studio settings',()=>{
     expect(screen.getByLabelText('Speech recognition').value).toBe('small');
     fireEvent.click(screen.getByRole('button',{name:'Save defaults for new imports'}));
     await screen.findByText('AI defaults saved');
-    expect(request).toHaveBeenCalledWith('/ai/settings',{method:'PATCH',body:JSON.stringify({profile:'balanced',whisper_size:'small',device:'auto',tts_engine:'gguf'})});
+    expect(request).toHaveBeenCalledWith('/ai/settings',{method:'PATCH',body:JSON.stringify({profile:'balanced',tts_engine:'gguf',whisper_size:'small',device:'auto'})});
   }finally{request.mockImplementation(original)}
  });
  it('disables queue controls during a standalone active job',async()=>{
@@ -62,7 +64,7 @@ describe('studio settings',()=>{
   expect(dialog.open).toBe(true);
   expect(window.studio.invoke).not.toHaveBeenCalledWith('select-video');
   fireEvent.change(screen.getByLabelText('Processing mode'),{target:{value:'auto'}});
-  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('checkbox',{name:'AI model and media permissions'}));
   fireEvent.click(screen.getByRole('button',{name:'Done'}));
   expect(dialog.open).toBe(false);
   expect(localStorage.getItem('smp-mode')).toBe('auto');
@@ -80,6 +82,28 @@ describe('studio settings',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Model Manager'}));
   fireEvent.click(screen.getByRole('button',{name:'Settings',exact:true}));
   expect(dialog.open).toBe(true);
-  expect(screen.getByRole('checkbox').checked).toBe(false);
+  expect(screen.getByRole('checkbox',{name:'AI model and media permissions'}).checked).toBe(false);
  });
+});
+
+it('shows one current subtitle and suppresses pathological repetition',()=>{
+ expect(activeCaption([{start:0,end:2,khmer:'សួស្តី\nអ្នក'}],1)).toBe('សួស្តី អ្នក');
+ expect(activeCaption([{start:0,end:2,khmer:'ច '.repeat(100)}],1)).toBe('');
+ expect(activeCaption([{start:0,end:1,khmer:'first'},{start:1,end:2,khmer:'second'}],1)).toBe('second');
+});
+it('filters and highlights timing issues and retries',()=>{
+ const retry=vi.fn();
+ render(<SubtitleTable rows={[{id:'a',start:0,end:1,khmer:'a'},{id:'b',start:1,end:2,khmer:'b',timing_warning:'Too long'}]} voices={{}} onRetry={retry}/>);
+ expect(document.getElementById('dialogue-b')).not.toBeNull();
+ fireEvent.click(screen.getByText('Show flagged lines only'));
+ expect(document.getElementById('dialogue-a')).toBeNull();
+ fireEvent.click(screen.getByText('Save & retry timing'));
+ expect(retry).toHaveBeenCalledOnce();
+});
+it('persists preview controls', async()=>{
+ render(<App/>);
+ await screen.findByText('Backend connected');
+ fireEvent.click(screen.getByRole('button',{name:'Studio settings'}));
+ fireEvent.click(screen.getByLabelText('Show subtitles'));
+ expect(JSON.parse(localStorage.getItem('smp-preview')).subtitles).toBe(false);
 });

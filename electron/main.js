@@ -49,6 +49,20 @@ function windowCreate() {
 app.whenReady().then(() => {
   startBackend();
   ipcMain.handle('get-backend', () => ({ baseUrl: 'http://127.0.0.1:' + PORT, token, defaultOutputFolder: path.join(app.getPath('videos'),'Social Movie Pro') }));
+  // Fixed loopback transport avoids renderer CORS/preflight failures without relaxing web security.
+  ipcMain.handle('api-request', async (event, payload) => {
+    if (event.sender !== window?.webContents) throw Error('Invalid API sender');
+    const endpoint = payload?.endpoint;
+    const method = payload?.method || 'GET';
+    if (typeof endpoint !== 'string' || !/^\/(?:batch|voices|models|projects|system|subtitles|jobs|ai)(?:[/?]|$)/.test(endpoint) ||
+        !['GET','POST','PATCH','PUT','DELETE'].includes(method)) throw Error('Invalid local API request');
+    const url = new URL(endpoint, 'http://127.0.0.1:' + PORT);
+    if (url.origin !== 'http://127.0.0.1:' + PORT) throw Error('Invalid API origin');
+    if (payload.body != null && (typeof payload.body !== 'string' || payload.body.length > 4_000_000)) throw Error('Invalid API body');
+    const response = await fetch(url, {method, body:payload.body, redirect:'error',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}, signal:AbortSignal.timeout(90000)});
+    return {status:response.status,body:await response.text()};
+  });
   ipcMain.handle('select-video', async () => {
     const result = await dialog.showOpenDialog(window, { title: 'Import video files', buttonLabel: 'Import video', properties: ['openFile','multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4','mov','mkv','avi','webm','m4v'] }] });
     return result.canceled ? null : result.filePaths;

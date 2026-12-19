@@ -74,3 +74,32 @@ def test_real_ffmpeg_648x(tmp_path):
     assert not output.exists()
     audio_sync.normalize_segment(source,output,2.5)
     assert 2.45 < audio_sync.duration(output) <= 2.52
+
+def test_repetitive_translation_detection_and_single_line():
+    from dialogue_quality import is_repetitive
+    from subtitles import export_srt
+    assert is_repetitive("ច " * 100)
+    assert is_repetitive("ខ្មែរ " * 30)
+    assert not is_repetitive("សួស្តី អ្នកសុខសប្បាយទេ?")
+    assert "សួស្តី អ្នក" in export_srt([{"start":0,"end":1,"khmer":"សួស្តី\nអ្នក"}])
+
+def test_auto_rate_retry(tmp_path):
+    source=tmp_path/"source.mp4"; source.touch()
+    job={"id":"job","source_path":str(source),"output_dir":str(tmp_path),"output_path":str(tmp_path/"out.mp4"),"mode":"auto","consent":1,"auto_timing":True}
+    rows=[{"id":"first","start":0,"end":.5,"khmer":"សួស្តី","voice":"male"},{"id":"second","start":1,"end":1.5,"khmer":"ល្អ","voice":"male"}]
+    boosts=[]
+    async def speak(text,wav,voice,rate_boost=0):
+        boosts.append(rate_boost)
+        wav.parent.mkdir(parents=True,exist_ok=True)
+        wav.write_text(str((1.6 if not rate_boost else 1.1) if text=="សួស្តី" else .3))
+    def length(path):
+        path=Path(path)
+        return float(path.read_text()) if path.suffix==".wav" and path.exists() else 5.
+    def normalize(wav,out,slot):
+        assert length(wav)/slot<=1.30
+        out.parent.mkdir(parents=True,exist_ok=True);out.write_text(str(min(length(wav),slot)))
+    with patch.object(pipeline,"extract"),patch.object(pipeline,"separate",return_value=("vocals","bg")),patch.object(pipeline,"speak",speak),patch.object(pipeline,"duration",length),patch.object(pipeline,"normalize_segment",side_effect=normalize),patch.object(pipeline,"mix_timeline"),patch.object(pipeline,"render",return_value="out"):
+        result=asyncio.run(pipeline.process_job(job,rows,lambda *args:None))
+    assert result["output"]=="out"
+    assert 20 in boosts
+    assert rows[0]["end"]==.5

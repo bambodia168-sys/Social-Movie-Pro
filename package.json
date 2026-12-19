@@ -1,6 +1,6 @@
 {
   "name": "social-movie-pro",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Desktop Chinese-to-Khmer dubbing studio with persistent batch episode processing",
   "author": {
     "name": "Samith Ton",
@@ -51,7 +51,10 @@
       "package.json"
     ],
     "extraResources": [
-      {"from":"docs/V0.3.0.md","to":"docs/V0.3.0.md"},
+      {
+        "from": "docs/V0.3.0.md",
+        "to": "docs/V0.3.0.md"
+      },
       {
         "from": "dist-backend",
         "to": "backend",

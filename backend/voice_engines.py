@@ -89,10 +89,10 @@ class VoiceSession:
                     await self.proc.wait()
             self.proc=None
 
-    async def speak(self,text,target,key):
+    async def speak(self,text,target,key,rate_boost=0):
         if self.engine=="edge":
             from pipeline import speak
-            return await speak(text,target,key)
+            return await speak(text,target,key,rate_boost=rate_boost) if rate_boost else await speak(text,target,key)
         target=Path(target)
         target.parent.mkdir(parents=True,exist_ok=True)
         raw=target.with_suffix(".neural.wav")

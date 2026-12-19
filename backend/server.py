@@ -20,7 +20,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.0")
+app = FastAPI(title="Social Movie Pro", version="0.3.1")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -66,7 +66,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.0"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.1"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str):
@@ -108,9 +108,10 @@ def ai_defaults():
     if row:
         try: return AISettings.model_validate_json(row["value"]).model_dump()
         except ValueError: pass
-    return {"profile":"standard",**PROFILES["standard"]}
+    return AISettings().model_dump()
 
 class AISettings(BaseModel):
+    auto_timing: bool = True
     profile: Literal["standard","lite","balanced","professional"]="standard"
     whisper_size: Literal["small","medium"]="medium"
     device: Literal["auto","cpu"]="auto"
@@ -127,8 +128,8 @@ async def save_ai_settings(payload: AISettings, project_id: str | None=None, aut
         db.execute("INSERT INTO preferences(key,value) VALUES ('ai_settings',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(json.dumps(data),))
         updated=0
         if project_id:
-            updated=db.execute("UPDATE jobs SET tts_engine=?,whisper_size=?,device=? WHERE project_id=? AND status NOT IN ('running','completed','cancelled')",
-                (data["tts_engine"],data["whisper_size"],data["device"],project_id)).rowcount
+            updated=db.execute("UPDATE jobs SET tts_engine=?,whisper_size=?,device=?,auto_timing=? WHERE project_id=? AND status NOT IN ('running','completed','cancelled')",
+                (data["tts_engine"],data["whisper_size"],data["device"],int(data["auto_timing"]),project_id)).rowcount
     return {"settings":data,"updated":updated}
 
 @app.get("/system")
@@ -232,7 +233,7 @@ def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
             jid = str(uuid.uuid4())
             job_ids.append(jid)
             destination = target / f"{i+1:04d}_{Path(item['name']).stem}_KH.mp4"
-            db.execute("INSERT INTO jobs (id,project_id,episode,source_path,output_path,mode,consent,tts_engine,whisper_size,device) VALUES (?,?,?,?,?,?,?,?,?,?)", (jid,pid,item["episode"],item["path"],str(destination),req.mode,int(req.consent),settings["tts_engine"],settings["whisper_size"],settings["device"]))
+            db.execute("INSERT INTO jobs (id,project_id,episode,source_path,output_path,mode,consent,tts_engine,whisper_size,device,auto_timing) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (jid,pid,item["episode"],item["path"],str(destination),req.mode,int(req.consent),settings["tts_engine"],settings["whisper_size"],settings["device"],int(settings["auto_timing"])))
     return {"project_id":pid,"count":len(valid),"episodes":valid,"warnings":warnings,"job_ids":job_ids,"output_dir":str(target)}
 
 @app.get("/batch/jobs")
@@ -294,9 +295,9 @@ async def execute(jid):
         result = await process_job(job, segments, report, persist_segments)
         with connection() as db:
             db.execute("UPDATE segments SET timing_warning=NULL WHERE job_id=?", (jid,))
+            for segment in result.get("segments",[]):
+                if segment.get("id"): db.execute("UPDATE segments SET khmer=?,approved=? WHERE id=? AND job_id=?",(segment["khmer"],segment.get("approved",0),segment["id"],jid))
             if result.get("review_required"):
-                for segment in result.get("segments",[]):
-                    if segment.get("id"): db.execute("UPDATE segments SET khmer=? WHERE id=? AND job_id=?",(segment["khmer"],segment["id"],jid))
                 issues = result.get("timing_issues", [])
                 for issue in issues:
                     db.execute("UPDATE segments SET timing_warning=? WHERE id=? AND job_id=?", (issue["message"], issue["id"], jid))
@@ -423,6 +424,8 @@ def approve_job(job_id: str, authorization: str | None=Header(None)):
         if not job or job["status"] not in ("awaiting_review","failed","ready"): raise HTTPException(409,"Episode is not awaiting review")
         rows=db.execute("SELECT * FROM segments WHERE job_id=?",(job_id,)).fetchall()
         if not rows or any(not r["khmer"].strip() for r in rows): raise HTTPException(400,"Missing translated dialogue")
+        from dialogue_quality import is_repetitive
+        if any(is_repetitive(r["khmer"]) for r in rows): raise HTTPException(400,"Repeated translation detected; correct these lines or process again.")
         project_id=db.execute("SELECT project_id FROM jobs WHERE id=?",(job_id,)).fetchone()[0]
         for row in rows:
             if row["chinese"].strip(): db.execute("INSERT INTO translation_memory VALUES (?,?,?) ON CONFLICT(project_id,chinese) DO UPDATE SET khmer=excluded.khmer",(project_id,row["chinese"],row["khmer"]))

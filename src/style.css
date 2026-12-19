@@ -37,3 +37,17 @@ button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visi
 .job-error {font-size:12px;color:#fca5a5;max-width:320px;margin-top:4px;}
 .job-error summary {cursor:pointer;}
 .job-error p {max-height:144px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;padding:8px;background:#231a25;border-radius:6px;}
+.studio-header {position:sticky;top:0;z-index:20;min-height:73px;}
+.studio-sidebar {position:sticky;top:73px;height:calc(100vh - 73px);display:flex;flex-direction:column;overflow:auto;}
+.sidebar-footer {margin-top:auto;padding-top:16px;}
+.preview-caption {position:absolute;bottom:56px;left:4%;right:4%;text-align:center;pointer-events:none;overflow:hidden;}
+.preview-caption span {display:inline-block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#000b;color:#fff;border-radius:4px;padding:3px 7px;line-height:1.5;vertical-align:bottom;}
+.dialogue-table {table-layout:fixed;min-width:490px;}
+.dialogue-table th:nth-child(1){width:8%;}
+.dialogue-table th:nth-child(2){width:19%;}
+.dialogue-table th:nth-child(3){width:25%;}
+.dialogue-table th:nth-child(4){width:30%;}
+.dialogue-table th:nth-child(5){width:18%;}
+.dialogue-time input {display:block;padding:6px;}
+.dialogue-text {min-height:86px;resize:vertical;}
+.studio-settings {width:min(720px,calc(100vw - 32px));}
