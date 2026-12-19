@@ -16,3 +16,5 @@ numpy>=1.26,<3
 pytest>=8,<10
 
 psutil>=5.9,<8
+
+certifi>=2024.8.30

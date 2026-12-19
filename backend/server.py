@@ -20,7 +20,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.2")
+app = FastAPI(title="Social Movie Pro", version="0.3.3")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -66,16 +66,23 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.2"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.3"}
 
 @app.get("/media/preview/{job_id}")
-def media_preview(job_id: str, token: str):
+def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
     auth(f"Bearer {token}")
     with connection() as db:
-        row = db.execute("SELECT source_path FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = db.execute("SELECT source_path, output_path, status FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None: raise HTTPException(404, "Episode not found")
-    path = Path(row["source_path"])
-    if not path.is_file(): raise HTTPException(404, "Source video missing")
+    if kind == "rendered":
+        if row["status"] != "completed" or not row["output_path"]:
+            raise HTTPException(409, "Dubbed output is not ready")
+        path = Path(row["output_path"])
+        if path.resolve() == Path(row["source_path"]).resolve():
+            raise HTTPException(409, "Output points to original source")
+    else:
+        path = Path(row["source_path"])
+    if not path.is_file(): raise HTTPException(404, "Dubbed output missing" if kind == "rendered" else "Source video missing")
     return FileResponse(path, media_type=mimetypes.guess_type(path)[0] or "application/octet-stream", headers={"Cache-Control":"no-store"})
 
 @app.get("/jobs/{job_id}/waveform")
@@ -252,6 +259,17 @@ def subtitles(job_id: str, authorization: str | None = Header(None)):
     with connection() as db:
         return [dict(x) for x in db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start", (job_id,))]
 
+@app.get("/subtitles/{job_id}/rendered")
+def rendered_subtitles(job_id: str, authorization: str | None = Header(None)):
+    auth(authorization)
+    with connection() as db:
+        row = db.execute("SELECT j.status,j.subtitle_mode,p.output_dir FROM jobs j JOIN projects p ON p.id=j.project_id WHERE j.id=?", (job_id,)).fetchone()
+    if row is None: raise HTTPException(404, "Episode not found")
+    if row["status"] != "completed": raise HTTPException(409, "Dubbed output is not ready")
+    path = Path(row["output_dir"]) / job_id / "khmer.srt"
+    if row["subtitle_mode"] != "khmer" or not path.is_file(): return []
+    return [{"start": r["start"], "end": r["end"], "khmer": r["text"]} for r in parse_srt(path.read_text(encoding="utf-8"))]
+
 @app.patch("/subtitles/{job_id}")
 def update_subtitles(job_id: str, changes: list[SegmentPatch], authorization: str | None = Header(None)):
     auth(authorization)
@@ -301,7 +319,7 @@ async def execute(jid):
                 issues = result.get("timing_issues", [])
                 for issue in issues:
                     db.execute("UPDATE segments SET timing_warning=? WHERE id=? AND job_id=?", (issue["message"], issue["id"], jid))
-                message = f"{len(issues)} dialogue line(s) need timing review. Automatic recovery could not fit these lines safely. Open the episode to see each line’s measured speech and available time." if issues else None
+                message = f"{len(issues)} dialogue line(s) need translation review." if any(i.get("kind")=="translation" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Automatic recovery could not fit these lines safely. Open the episode to see each line’s measured speech and available time." if issues else None
                 db.execute("UPDATE jobs SET status='awaiting_review',stage=?,progress=?,error=? WHERE id=?", ("timing_review" if issues else "awaiting_review", .80 if issues else .50, message, jid))
             else:
                 db.execute("UPDATE jobs SET status='completed',stage='completed',progress=1,error=NULL WHERE id=?",(jid,))

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import threading
 import time
 from pathlib import Path
@@ -209,21 +210,41 @@ def _hf_download(key):
         if key in ("gguf","voxcpm") and not windows and not _matches_blob(path/name,n,blobs[name]): raise RuntimeError(f"Model checksum verification failed: {name}")
     return path,revision,files
 
+def _valid_demucs(p):
+    if not size(p): return False
+    digest=hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""): digest.update(chunk)
+    return digest.hexdigest().startswith("8726e21a")
+
+def _download_tls_context():
+    # Retain system trust (including enterprise roots) and add bundled public CAs.
+    import certifi
+    context=ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    return context
+
 def _demucs_download(key):
     path=MODELS/"torch"/"checkpoints"; path.mkdir(parents=True,exist_ok=True)
     target=path/DEMUCS_FILE
     partial=target.with_suffix(".th.partial")
-    # Reuse a verified existing checkpoint; never load an unverified partial.
-    def valid(p):
-        if not size(p): return False
-        digest=hashlib.sha256()
-        with p.open("rb") as f:
-            for chunk in iter(lambda:f.read(1024*1024),b""): digest.update(chunk)
-        return digest.hexdigest().startswith("8726e21a")
-    if not valid(target):
+    # Migrate a previously downloaded Torch Hub checkpoint without re-downloading.
+    if not _valid_demucs(target):
+        candidates = [MODELS/"torch"/"hub"/"checkpoints"/DEMUCS_FILE,
+                      Path.home()/".cache"/"torch"/"hub"/"checkpoints"/DEMUCS_FILE]
+        try:
+            saved=json.loads(marker(key).read_text(encoding="utf-8"))
+            candidates.insert(0,Path(saved["path"])/DEMUCS_FILE)
+        except (OSError,ValueError,KeyError,TypeError): pass
+        for candidate in candidates:
+            if candidate != target and _valid_demucs(candidate):
+                shutil.copyfile(candidate, partial)
+                os.replace(partial,target)
+                break
+    if not _valid_demucs(target):
         offset=size(partial)
         req=Request(DEMUCS_URL,headers={"Range":f"bytes={offset}-"} if offset else {})
-        with urlopen(req,timeout=60) as response:
+        with urlopen(req,timeout=60,context=_download_tls_context()) as response:
             length=response.headers.get("Content-Length")
             if response.status==206:
                 match=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",response.headers.get("Content-Range",""))
@@ -238,7 +259,7 @@ def _demucs_download(key):
                 while chunk:=response.read(256*1024):
                     output.write(chunk); output.flush()
         _update(key,phase="verifying")
-        if not valid(partial):
+        if not _valid_demucs(partial):
             partial.unlink(missing_ok=True)
             raise RuntimeError("Demucs checkpoint hash verification failed")
         os.replace(partial,target)

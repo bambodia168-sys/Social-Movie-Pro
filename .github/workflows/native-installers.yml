@@ -84,7 +84,7 @@ jobs:
       - name: Native media smoke tests
         shell: bash
         run: |
-          python -m pip install pytest fastapi httpx uvicorn
+          python -m pip install pytest fastapi httpx uvicorn certifi
           export SMP_HOME="$(mktemp -d)"
           export SMP_LOCAL_TOKEN=ci-test
           export PYTHONPATH=backend

@@ -4,7 +4,7 @@ hidden = ['server', 'pipeline', 'audio_sync', 'database', 'config', 'episode_det
 for module in ['uvicorn', 'fastapi', 'edge_tts', 'faster_whisper', 'transformers', 'demucs', 'torch']:
     hidden += collect_submodules(module)
 datas = [("backend/voxcpm_worker.py", ".")]
-for module in ['transformers', 'demucs', 'faster_whisper']:
+for module in ['transformers', 'demucs', 'faster_whisper', 'certifi']:
     datas += collect_data_files(module)
 a = Analysis(['backend/launcher.py'], pathex=['backend'], binaries=[], datas=datas,
     hiddenimports=hidden, hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[], noarchive=False)

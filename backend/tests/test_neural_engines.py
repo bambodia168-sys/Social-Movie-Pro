@@ -86,7 +86,7 @@ def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
         "def write(path,audio,rate):\n"
         " with wave.open(path,'wb') as f:\n"
         "  f.setparams((1,2,rate,0,'NONE','not compressed'))\n"
-        "  f.writeframes(b'\\0\\0'*len(audio))\n",encoding="utf-8")
+        "  f.writeframes(bytes([0,16])*len(audio))\n",encoding="utf-8")
     with patch.object(v,"installed",return_value=str(tmp_path)),patch.object(v,"runtime_path",return_value=Path(sys.executable)),patch.object(sys,"_MEIPASS",str(tmp_path),create=True):
         async def go():
             async with v.VoiceSession({"tts_engine":"voxcpm","device":"cpu"}) as session:

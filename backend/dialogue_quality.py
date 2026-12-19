@@ -11,3 +11,12 @@ def is_repetitive(text):
             if len(match.group()) >= 24 and len(match.group()) >= len(compact)*.6:
                 return True
     return False
+
+def translation_problem(row):
+    text = (row.get("khmer") or "").strip()
+    source = (row.get("chinese") or "").strip()
+    if not text: return "Khmer translation is empty."
+    if is_repetitive(text): return "Repeated translation detected."
+    if re.search(r"[㐀-鿿𠀀-𯨟]", source) and not re.search(r"[ក-អ]", text):
+        return "Chinese dialogue has no Khmer letters; check the translation."
+    return None

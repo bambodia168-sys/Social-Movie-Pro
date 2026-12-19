@@ -9,7 +9,7 @@ from pathlib import Path
 from config import ROOT, FFMPEG
 from model_manager import installed
 from voices import VOICES
-from audio_sync import duration, run
+from audio_sync import duration, run, require_audible_audio
 
 PROFILES = {
     "standard": {"whisper_size": "medium", "device": "auto", "tts_engine": "edge"},
@@ -128,6 +128,7 @@ class VoiceSession:
                 if not result.get("ok"): raise RuntimeError(result.get("error","VoxCPM2 inference failed"))
             await asyncio.to_thread(run,[FFMPEG,"-y","-i",str(raw),"-ar","48000","-ac","2",str(tmp)])
             if await asyncio.to_thread(duration,tmp)<=0: raise RuntimeError("Neural engine returned empty audio")
+            await asyncio.to_thread(require_audible_audio,tmp)
             tmp.replace(target)
             return str(target)
         finally:

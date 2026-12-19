@@ -11,6 +11,14 @@ def duration(path):
     output = run([FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "json", path]).stdout
     return float(json.loads(output)["format"]["duration"])
 
+def require_audible_audio(path):
+    """Reject digital silence from a generated voice or final audio track."""
+    import re
+    result=run([FFMPEG, "-hide_banner", "-i", path, "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"])
+    match=re.search(r"max_volume:\s*(-?[\d.]+|-inf) dB",result.stderr)
+    if not match or float(match.group(1)) <= -80:
+        raise ValueError("Generated audio is silent or unreadable; check the voice engine.")
+
 MAX_SPEECH_SPEED = 1.30
 MAX_GAP_EXTENSION = 2.0
 

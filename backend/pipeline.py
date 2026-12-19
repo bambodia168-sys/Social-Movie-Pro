@@ -4,13 +4,13 @@ import os
 import subprocess
 from pathlib import Path
 from config import FFMPEG, FFPROBE, MODELS
-from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_digital_padding
+from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_digital_padding, require_audible_audio
 
 from voices import VOICES
 from quality import validate_output
 from model_manager import installed
 from subtitles import export_srt
-from dialogue_quality import is_repetitive
+from dialogue_quality import translation_problem
 import hashlib
 import json
 from voice_engines import VoiceSession, cache_identity, preflight
@@ -88,6 +88,7 @@ async def speak(text, wav_path, voice_key="male", rate_boost=0):
             speech = edge_tts.Communicate(text, preset["voice"], rate=f"{int(preset['rate'].rstrip('%'))+rate_boost:+d}%", pitch=preset["pitch"])
     await asyncio.to_thread(run, [FFMPEG, "-y", "-i", str(mp3), "-ar", "48000", "-ac", "2", str(wav_tmp)])
     if duration(wav_tmp) <= 0: raise ValueError("Empty speech audio")
+    await asyncio.to_thread(require_audible_audio,wav_tmp)
     wav_tmp.replace(target)
     mp3.unlink(missing_ok=True)
     return str(target)
@@ -124,10 +125,12 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
         if subtitles: args += ["-i",str(subtitles)]
         args += ["-map", "0:v:0", "-map", "1:a:0"] + encoding
     if subtitles: args += ["-map",f"{3 if watermark else 2}:s:0","-c:s","mov_text","-metadata:s:s:0","language=khm","-disposition:s:0","default"]
-    args += ["-c:a", "aac", "-b:a", f"{audio_bitrate}k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
+    args += ["-c:a", "aac", "-metadata:s:a:0","language=khm","-b:a", f"{audio_bitrate}k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
     try:
         run(args)
         report = validate_output(video, temporary, probe)
+        require_audible_audio(temporary)
+        report["audio_non_silent"] = True
         # Hard-link is an atomic no-clobber publication on the same volume.
         os.link(temporary, output)
         output.with_suffix(".qc.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -189,6 +192,8 @@ async def _process_job(job, segments, report, save_segments, voice_session):
             if stage_devices["transcription"]=="cpu": raise
             stage_devices["transcription"]="cpu"
             segments=await asyncio.to_thread(transcribe,vocals,job.get("whisper_size","medium"),"cpu")
+        if not segments:
+            raise ValueError("No Chinese speech was detected. Check the source audio or import a subtitle file.")
         if job.get("mode")!="auto":
             from speaker_suggestions import suggest
             try: segments=await asyncio.to_thread(suggest,vocals,segments)
@@ -196,6 +201,7 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         report("translating", 0.47)
         translations = await asyncio.to_thread(translate, [x["chinese"] for x in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for s, kh in zip(segments, translations): s["khmer"] = kh
+        if len(translations) != len(segments): raise ValueError("Translation engine returned an incomplete result")
         if save_segments: segments=save_segments(segments)
         if job.get("mode") != "auto":
             return {"review_required": True, "segments": segments}
@@ -204,20 +210,20 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         translations=await asyncio.to_thread(translate,[s["chinese"] for s in segments], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for s,kh in zip(segments,translations): s["khmer"]=s.get("khmer") or kh
         return {"review_required":True,"segments":segments}
-    if not segments and job.get("mode")!="auto":
-        return {"review_required":True,"segments":[]}
-    bad = [s for s in segments if is_repetitive(s.get("khmer",""))]
+    if not segments:
+        raise ValueError("No dialogue available to dub")
+    bad = [s for s in segments if translation_problem(s)]
     repair = [s for s in bad if s.get("chinese","").strip() and job.get("auto_timing", True)]
     if repair:
         report("repairing_translation", .48)
         fixed = await asyncio.to_thread(translate, [s["chinese"] for s in repair], **({"force_cpu":True} if job.get("device")=="cpu" else {}))
         for row, text in zip(repair, fixed):
-            if text.strip() and not is_repetitive(text):
+            if not translation_problem(dict(row, khmer=text)):
                 row["khmer"] = text
                 row["approved"] = 0
-    bad = [(i,s) for i,s in enumerate(segments) if is_repetitive(s.get("khmer",""))]
+    bad = [(i,s) for i,s in enumerate(segments) if translation_problem(s)]
     if bad:
-        return {"review_required":True,"segments":segments,"timing_issues":[{"id":s.get("id"),"line":i+1,"message":f"Line {i+1}: repeated translation detected. Replace the Khmer text before rendering."} for i,s in bad]}
+        return {"review_required":True,"segments":segments,"timing_issues":[{"id":s.get("id"),"line":i+1,"kind":"translation","message":f"Line {i+1}: {translation_problem(s)} Replace the Khmer text before rendering."} for i,s in bad]}
     if job.get("mode") != "auto" and any(not s.get("approved") for s in segments):
         return {"review_required": True, "segments": segments}
     if any(not s.get("khmer", "").strip() for s in segments):
@@ -233,6 +239,11 @@ async def _process_job(job, segments, report, save_segments, voice_session):
             if torch.cuda.is_available(): torch.cuda.empty_cache()
             if getattr(torch.backends,"mps",None) and torch.backends.mps.is_available(): torch.mps.empty_cache()
         except (ImportError,RuntimeError,AttributeError): pass
+    def valid_voice(path):
+        if not valid_audio(path): return False
+        try: require_audible_audio(path)
+        except (ValueError, OSError, subprocess.SubprocessError): return False
+        return True
     clips = []
     timing_issues = []
     export_segments = []
@@ -241,7 +252,7 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         report("generating_voices", 0.50 + 0.30 * i / max(1, len(segments)))
         key=cache_identity(job,s.get("voice","male"),s["khmer"])
         wav = folder / "voices" / f"{key}.wav"
-        if not valid_audio(wav):
+        if not valid_voice(wav):
             await voice_session.speak(s["khmer"], wav, s.get("voice", "male"))
         synced = folder / "aligned" / f"{i:06d}.wav"
         actual = await asyncio.to_thread(duration, wav)
@@ -262,7 +273,7 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         if job.get("auto_timing", False) and voice_session.engine == "edge" and actual > available * MAX_SPEECH_SPEED:
             for boost in (20, 40):
                 faster = folder / "voices" / f"{key}-rate{boost}.wav"
-                if not valid_audio(faster):
+                if not valid_voice(faster):
                     await voice_session.speak(s["khmer"], faster, s.get("voice","male"), rate_boost=boost)
                 candidate_duration = await asyncio.to_thread(duration, faster)
                 faster, candidate_duration = await trim_if_needed(faster, candidate_duration)

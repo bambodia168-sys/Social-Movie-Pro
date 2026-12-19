@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory() as scratch:
     # Test ONNX inference inside the compiled binary itself, including mounted/copied
     # macOS bundles and NSIS-installed Windows resources. No model download required.
     subprocess.run([str(engine), "--self-test-vad"], env=env, check=True, timeout=120)
+    subprocess.run([str(engine), "--self-test-tls"], env=env, check=True, timeout=120)
     proc = subprocess.Popen([str(engine)], env=env)
     try:
         for _ in range(90):

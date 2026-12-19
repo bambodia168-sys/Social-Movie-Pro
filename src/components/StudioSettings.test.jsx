@@ -7,6 +7,7 @@ import {activeCaption} from '../services/subtitle-display.js';
 import SubtitleTable from './SubtitleTable.jsx';
 import {request} from '../services/api.js';
 
+vi.mock('plyr',()=>({default:class {destroy(){}}}));
 vi.mock('../services/api.js',()=>({request:vi.fn(async path=>({
  '/batch/jobs':[], '/batch/status':{running:false,paused:false}, '/voices':{}, '/models':[],
  '/projects':[], '/system':null
@@ -106,4 +107,21 @@ it('persists preview controls', async()=>{
  fireEvent.click(screen.getByRole('button',{name:'Studio settings'}));
  fireEvent.click(screen.getByLabelText('Show subtitles'));
  expect(JSON.parse(localStorage.getItem('smp-preview')).subtitles).toBe(false);
+});
+
+it('defaults completed episodes to the rendered output and allows original playback',async()=>{
+ const original=request.getMockImplementation();
+ request.mockImplementation(async path=>{
+  if(path==='/batch/jobs')return [{id:'j',source_path:'source.mp4',output_path:'dubbed.mp4',status:'completed',progress:1}];
+  if(path==='/subtitles/j'||path==='/subtitles/j/rendered')return [];
+  return original(path);
+ });
+ window.studio.invoke.mockImplementation(async action=>action==='get-backend'?{baseUrl:'http://127.0.0.1:8765',token:'test'}:null);
+ render(<App/>);
+ await screen.findByText('Backend connected');
+ fireEvent.click(screen.getByRole('button',{name:'Open'}));
+ await waitFor(()=>expect(document.querySelector('video')?.src).toContain('kind=rendered'));
+ expect(screen.getByRole('button',{name:'Khmer dubbed'}).getAttribute('aria-pressed')).toBe('true');
+ fireEvent.click(screen.getByRole('button',{name:'Original',exact:true}));
+ await waitFor(()=>expect(document.querySelector('video')?.src).toContain('kind=source'));
 });
