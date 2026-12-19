@@ -11,20 +11,38 @@ def duration(path):
     output = run([FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "json", path]).stdout
     return float(json.loads(output)["format"]["duration"])
 
-def normalize_segment(source, output, slot_seconds, max_speed=1.30):
+MAX_SPEECH_SPEED = 1.30
+MAX_GAP_EXTENSION = 2.0
+
+class TimingOverflow(ValueError):
+    pass
+
+def available_slot(segments, index, video_duration):
+    """Borrow at most two seconds of trailing silence, never the next line."""
+    row = segments[index]
+    start, end = row["start"], row["end"]
+    # Preserve existing intentional overlaps; never extend into another line.
+    if any(i != index and other["start"] <= end and other["end"] > end
+           for i, other in enumerate(segments)):
+        return end - start
+    next_start = min((other["start"] for i, other in enumerate(segments)
+                      if i != index and other["start"] >= start), default=video_duration)
+    return max(end-start, min(video_duration, next_start, end+MAX_GAP_EXTENSION)-start)
+
+def normalize_segment(source, output, slot_seconds, max_speed=MAX_SPEECH_SPEED):
     if slot_seconds <= 0:
         raise ValueError("Subtitle interval must be positive")
     actual = duration(source)
     speed = actual / slot_seconds
     if speed > max_speed + 1e-6:
-        raise ValueError(f"Speech needs {speed:.2f}x compression (> {max_speed:.2f}x); manual review required")
+        raise TimingOverflow(f"Speech needs {speed:.2f}x compression (> {max_speed:.2f}x); manual review required")
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     filters = [f"atempo={max(1.0, speed):.6f}"] if speed > 1 else []
     filters.extend(["aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"])
     run([FFMPEG, "-y", "-i", source, "-af", ",".join(filters), "-acodec", "pcm_s16le", output])
     if duration(output) > slot_seconds + .02:
         Path(output).unlink(missing_ok=True)
-        raise ValueError("Aligned speech still exceeds its slot; manual review required")
+        raise TimingOverflow("Aligned speech still exceeds its slot; manual review required")
     return output
 
 def mix_timeline(background, clips, output, bg_volume=0.55, ducking=False):

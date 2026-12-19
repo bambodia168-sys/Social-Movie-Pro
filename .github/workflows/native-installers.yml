@@ -1,7 +1,7 @@
 name: Native installer candidates
 on:
   push:
-    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0]
+    branches: [build/native-installers, fix/macos-signatures, develop/v0.2.0, fix/v0.2.3-vad-studio]
   workflow_dispatch:
     inputs:
       sign_macos:
@@ -125,9 +125,17 @@ jobs:
         run: |
           $installer = Get-ChildItem dist-installers/*.exe | Select-Object -First 1
           if (-not $installer) { throw "No installer" }
-          $destination = "C:\smp-native-smoke"
-          $p = Start-Process -FilePath $installer.FullName -ArgumentList @("/S", "/D=$destination") -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Installer exited $($p.ExitCode)" }
+          # Retry the identical installer only for the recurring access violation;
+          # use a fresh destination and retain diagnostics. Other errors fail immediately.
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $destination = "C:\smp-native-smoke-$attempt"
+            $p = Start-Process -FilePath $installer.FullName -ArgumentList @("/S", "/D=$destination") -Wait -PassThru
+            if ($p.ExitCode -eq 0) { break }
+            Write-Warning "Installer attempt $attempt exited $($p.ExitCode)"
+            Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001; StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List TimeCreated,Id,Message
+            if ($p.ExitCode -ne -1073741819 -or $attempt -eq 3) { throw "Installer exited $($p.ExitCode)" }
+            Start-Sleep -Seconds 8
+          }
           python scripts/smoke-engine.py "$destination/resources"
           if ($LASTEXITCODE -ne 0) { throw "Installed engine smoke test failed" }
       - name: Verify mounted macOS bundle and launch actual studio

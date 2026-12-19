@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 from config import FFMPEG, FFPROBE, MODELS
-from audio_sync import run, normalize_segment, mix_timeline, duration
+from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED
 
 from voices import VOICES
 from quality import validate_output
@@ -205,6 +205,8 @@ async def process_job(job, segments, report, save_segments=None):
     if any(s["start"]<0 or s["end"]>source_duration+.02 or s["end"]<=s["start"] for s in segments):
         raise ValueError("Subtitle timing falls outside the video")
     clips = []
+    timing_issues = []
+    export_segments = []
     for i, s in enumerate(segments):
         report("generating_voices", 0.50 + 0.30 * i / max(1, len(segments)))
         key=hashlib.sha256(json.dumps([s["khmer"], VOICES[s.get("voice","male")]], sort_keys=True).encode()).hexdigest()
@@ -212,8 +214,31 @@ async def process_job(job, segments, report, save_segments=None):
         if not valid_audio(wav):
             await speak(s["khmer"], wav, s.get("voice", "male"))
         synced = folder / "aligned" / f"{i:06d}.wav"
-        await asyncio.to_thread(normalize_segment, wav, synced, s["end"] - s["start"])
+        actual = await asyncio.to_thread(duration, wav)
+        original_slot = s["end"] - s["start"]
+        available = available_slot(segments, i, source_duration)
+        # Keep original timing when possible; borrow only the minimum safe gap
+        # needed, with a small allowance for FFmpeg atempo rounding.
+        slot = original_slot
+        if actual / MAX_SPEECH_SPEED > original_slot:
+            slot = min(available, max(original_slot, actual / MAX_SPEECH_SPEED + .035))
+        try:
+            await asyncio.to_thread(normalize_segment, wav, synced, slot)
+        except TimingOverflow:
+            # A rounding overflow may be resolved with the remaining safe gap.
+            try:
+                if available <= slot + .001: raise
+                await asyncio.to_thread(normalize_segment, wav, synced, available)
+                slot = available
+            except TimingOverflow:
+                timing_issues.append({"id": s.get("id"), "line": i+1,
+                    "message": f"Line {i+1}: Khmer speech {actual:.2f}s, original slot {original_slot:.2f}s, safe available {available:.2f}s. Shorten the Khmer text or adjust the timestamps; maximum speed 1.30x."})
+                continue
         clips.append((synced, s["start"]))
+        export_segments.append(dict(s, end=min(source_duration, max(s["end"], s["start"]+await asyncio.to_thread(duration, synced)))))
+    if timing_issues:
+        return {"review_required": True, "segments": segments, "timing_issues": timing_issues}
+
     report("mixing", 0.83)
     mixed = folder / "mixed.wav"
     await asyncio.to_thread(mix_timeline, bg, clips, mixed, float(job.get("bg_volume", 0.55)), bool(job.get("ducking")))
@@ -221,7 +246,7 @@ async def process_job(job, segments, report, save_segments=None):
     subtitle_file=None
     if job.get("subtitle_mode","khmer")=="khmer" and segments:
         subtitle_file=folder/"khmer.srt"
-        subtitle_file.write_text(export_srt(segments),encoding="utf-8")
+        subtitle_file.write_text(export_srt(export_segments),encoding="utf-8")
     final = await asyncio.to_thread(render, job["source_path"], mixed, job["output_path"], job.get("watermark"), job.get("wm_opacity",1), job.get("wm_x",.95), job.get("wm_y",.05), job.get("wm_scale",.15), subtitle_file, job.get("export_quality","source"), job.get("audio_bitrate",192))
     # Completion is committed by the scheduler after atomic publication.
     return {"output": final}
