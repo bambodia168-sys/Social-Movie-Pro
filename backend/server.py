@@ -5,7 +5,7 @@ import uuid
 import secrets
 import mimetypes
 import json
-from voice_engines import PROFILES, runtime_status, VoiceSession
+from voice_engines import PROFILES, runtime_status, VoiceSession, preflight
 from subtitles import parse_srt, export_srt
 from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, WebSocket
@@ -20,7 +20,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.5")
+app = FastAPI(title="Social Movie Pro", version="0.3.6")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -66,7 +66,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.5"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.6"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -198,7 +198,6 @@ def projects(authorization: str | None = Header(None)):
 def batch_import(req: ImportRequest, authorization: str | None = Header(None)):
     auth(authorization)
     if req.mode not in {"review","auto"}: raise HTTPException(400,"Invalid processing mode")
-    if not req.consent: raise HTTPException(400,"Acknowledge model licensing and online speech processing first")
     try:
         items = scan(req.folder) if req.folder else [
             {"path":str(Path(v).resolve()),"name":Path(v).name,"episode":episode_number(Path(v).stem)} for v in req.files
@@ -382,15 +381,16 @@ def batch_status(authorization: str | None = Header(None)):
     running = queue_state["worker"] is not None and not queue_state["worker"].done()
     return {"running": running, "busy": bool(running or active or models_busy()), "paused": queue_state["paused"], "active_jobs": list(active)}
 
-async def queue_loop(project_id=None):
+async def queue_loop(project_id=None, eligible_ids=None):
     try:
         while not queue_state["paused"]:
             with connection() as db:
                 row = db.execute(
                     """SELECT j.id FROM jobs j
                        WHERE j.status IN ('pending','interrupted','ready') AND (? IS NULL OR project_id=?)
-                       ORDER BY j.created_at, j.project_id, j.episode IS NULL, j.episode, j.output_path LIMIT 1""", (project_id,project_id)
-                ).fetchone()
+                       ORDER BY j.created_at, j.project_id, j.episode IS NULL, j.episode, j.output_path""", (project_id,project_id)
+                ).fetchall()
+                row = next((r for r in row if eligible_ids is None or r["id"] in eligible_ids), None)
             if row is None:
                 break
             job_id = row["id"]
@@ -401,15 +401,33 @@ async def queue_loop(project_id=None):
     finally:
         queue_state["worker"] = None
 
+def check_start(db, rows, consent):
+    # Validate before changing queue state. Consent is never inferred from import.
+    for row in rows:
+        if not consent and not row["consent"]:
+            raise HTTPException(400, "Confirm AI model and media permissions in Settings before processing.")
+        needs_transcription = not db.execute("SELECT 1 FROM segments WHERE job_id=? LIMIT 1",(row["id"],)).fetchone()
+        try:
+            preflight(dict(row), needs_transcription)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise HTTPException(409, f"{Path(row['source_path']).name}: {exc}") from exc
+    if consent:
+        db.executemany("UPDATE jobs SET consent=1 WHERE id=?", [(r["id"],) for r in rows])
+
 @app.post("/batch/start")
-async def start_queue(authorization: str | None = Header(None),project_id: str | None=None):
+async def start_queue(authorization: str | None = Header(None),project_id: str | None=None,consent: bool=False):
     auth(authorization)
     if active or models_busy():
         raise HTTPException(409, "An AI operation is already processing")
     if queue_state["worker"] is not None and not queue_state["worker"].done():
         raise HTTPException(409, "Batch queue already running")
+    with connection() as db:
+        rows=db.execute("SELECT * FROM jobs WHERE status IN ('pending','interrupted','ready') AND (? IS NULL OR project_id=?)",(project_id,project_id)).fetchall()
+        if not rows: raise HTTPException(409,"No episodes ready to process")
+        check_start(db, rows, consent)
+        eligible_ids={r["id"] for r in rows}
     queue_state["paused"] = False
-    queue_state["worker"] = asyncio.create_task(queue_loop(project_id))
+    queue_state["worker"] = asyncio.create_task(queue_loop(project_id, eligible_ids))
     return {"status": "started"}
 
 @app.post("/batch/requeue-failed")
@@ -428,25 +446,26 @@ def pause_queue(authorization: str | None = Header(None)):
     return {"status": "pausing_after_current_episode"}
 
 @app.post("/batch/resume")
-async def resume_queue(authorization: str | None = Header(None),project_id: str | None=None):
-    return await start_queue(authorization,project_id)
+async def resume_queue(authorization: str | None = Header(None),project_id: str | None=None,consent: bool=False):
+    return await start_queue(authorization,project_id,consent)
 
 @app.post("/batch/start/{job_id}")
-async def start_job(job_id: str, authorization: str | None = Header(None)):
+async def start_job(job_id: str, authorization: str | None = Header(None),consent: bool=False):
     auth(authorization)
     if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409, "Another AI job is already active")
     with connection() as db:
-        row = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row: raise HTTPException(404, "Job not found")
         if row["status"] == "completed": raise HTTPException(409, "Already completed")
+        check_start(db, [row], consent)
         db.execute("UPDATE jobs SET status='running',error=NULL WHERE id=?", (job_id,))
     active.add(job_id)
     asyncio.create_task(execute(job_id))
     return {"job_id": job_id, "status": "running"}
 
 @app.post("/batch/retry/{job_id}")
-async def retry(job_id: str, authorization: str | None = Header(None)):
-    return await start_job(job_id, authorization)
+async def retry(job_id: str, authorization: str | None = Header(None),consent: bool=False):
+    return await start_job(job_id, authorization,consent)
 
 class RenderSettings(BaseModel):
     bg_volume: float = Field(ge=0,le=1)
@@ -574,6 +593,8 @@ async def preview_voice(payload: VoicePreview, authorization: str | None=Header(
             row=db.execute("SELECT tts_engine,device FROM jobs WHERE id=?",(payload.job_id,)).fetchone()
             if not row: raise HTTPException(404,"Episode not found")
             settings=dict(row)
+    try: preflight(settings, False)
+    except (RuntimeError, ValueError, OSError) as exc: raise HTTPException(409,str(exc)) from exc
     active.add("voice-preview")
     import base64
     try:

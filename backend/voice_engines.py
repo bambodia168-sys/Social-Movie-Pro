@@ -51,7 +51,7 @@ def preflight(job, needs_transcription=True):
     if engine not in ("edge","gguf","voxcpm"): raise ValueError("Invalid TTS engine")
     if engine != "edge":
         if not installed(engine): raise RuntimeError("Download the selected neural voice model in Model Manager first.")
-        if not runtime_path(engine).is_file(): raise RuntimeError(f"Optional neural runtime missing: {runtime_path(engine)}. See v0.3.0 setup guide.")
+        if not runtime_path(engine).is_file(): raise RuntimeError(f"Voice weights are downloaded, but the {engine} runtime is missing. Open Settings > AI engine and performance for setup, or explicitly select Edge TTS (online) and apply it to the unfinished project. Expected runtime: {runtime_path(engine)}")
     size=job.get("whisper_size","medium")
     if size not in ("small","medium"): raise ValueError("Invalid transcription model")
     if needs_transcription and size=="small" and not installed("whisper_small"):

@@ -1,6 +1,6 @@
 {
   "name": "social-movie-pro",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Desktop Chinese-to-Khmer dubbing studio with persistent batch episode processing",
   "author": {
     "name": "Samith Ton",
@@ -15,7 +15,7 @@
     "build:ui": "vite build",
     "build:win": "npm run build:ui && node scripts/package-desktop.cjs win",
     "build:mac": "npm run build:ui && node scripts/package-desktop.cjs mac",
-    "test": "vitest run",
+    "test": "vitest run src/components && node --test scripts/*.test.cjs scripts/*.test.mjs",
     "lint": "eslint src"
   },
   "dependencies": {

@@ -161,7 +161,7 @@ jobs:
             dist-installers/*.dmg
           if-no-files-found: error
 
-  publish-v035:
+  publish-v036:
     # Publish only this explicitly authorized version after all three native jobs pass.
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop/v0.3.0-neural'
     needs: candidate
@@ -177,26 +177,26 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
-        if: steps.version.outputs.version == '0.3.5'
+        if: steps.version.outputs.version == '0.3.6'
         with:
           pattern: social-movie-pro-*-candidate
           path: release-files
           merge-multiple: true
       - name: Publish tested installers as development prerelease
-        if: steps.version.outputs.version == '0.3.5'
+        if: steps.version.outputs.version == '0.3.6'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           cd release-files
-          files=(Social-Movie-Pro-Setup-0.3.5-x64.exe Social-Movie-Pro-0.3.5-arm64.dmg Social-Movie-Pro-0.3.5-x64.dmg)
+          files=(Social-Movie-Pro-Setup-0.3.6-x64.exe Social-Movie-Pro-0.3.6-arm64.dmg Social-Movie-Pro-0.3.6-x64.dmg)
           for file in "${files[@]}"; do test -s "$file"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
-          tag=v0.3.5
+          tag=v0.3.6
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "A release already exists; refusing to overwrite its assets."
             exit 1
           fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Social Movie Pro v0.3.5 (development preview)" --notes-file ../docs/V0.3.5.md --draft --prerelease "${files[@]}" SHA256SUMS.txt
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Social Movie Pro v0.3.6 (development preview)" --notes-file ../docs/V0.3.6.md --draft --prerelease "${files[@]}" SHA256SUMS.txt
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false

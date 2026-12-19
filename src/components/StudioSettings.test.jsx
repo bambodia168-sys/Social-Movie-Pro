@@ -56,21 +56,29 @@ describe('studio settings',()=>{
    expect(screen.getByRole('button',{name:'Resume',exact:true}).disabled).toBe(true);
   } finally {request.mockImplementation(original)}
  });
- it('keeps settings closed, opens from import without consent, then closes and permits the file picker',async()=>{
+ it('opens both native import pickers without consent and never redirects to Settings',async()=>{
   render(<App/>);
   await screen.findByText('Backend connected');
   const dialog=document.querySelector('dialog');
   expect(dialog.open).toBe(false);
   fireEvent.click(screen.getByRole('button',{name:'Import video'}));
-  expect(dialog.open).toBe(true);
-  expect(window.studio.invoke).not.toHaveBeenCalledWith('select-video');
-  fireEvent.change(screen.getByLabelText('Processing mode'),{target:{value:'auto'}});
-  fireEvent.click(screen.getByRole('checkbox',{name:'AI model and media permissions'}));
-  fireEvent.click(screen.getByRole('button',{name:'Done'}));
-  expect(dialog.open).toBe(false);
-  expect(localStorage.getItem('smp-mode')).toBe('auto');
-  fireEvent.click(screen.getByRole('button',{name:'Import video'}));
   await waitFor(()=>expect(window.studio.invoke).toHaveBeenCalledWith('select-video'));
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Import folder'}).disabled).toBe(false));
+  expect(dialog.open).toBe(false);
+  fireEvent.click(screen.getByRole('button',{name:'Import folder'}));
+  await waitFor(()=>expect(window.studio.invoke).toHaveBeenCalledWith('select-folder'));
+  expect(dialog.open).toBe(false);
+  expect(request).not.toHaveBeenCalledWith('/batch/import',expect.anything());
+ });
+ it('imports a selected video with consent false',async()=>{
+  const original=request.getMockImplementation();
+  request.mockImplementation(async(path,options)=>path==='/batch/import'?{project_id:'p',count:1,job_ids:['j'],output_dir:'/out'}:path==='/subtitles/j'?[]:original(path));
+  window.studio.invoke.mockImplementation(async action=>action==='get-backend'?{baseUrl:'http://127.0.0.1:8765',token:'test',defaultOutputFolder:'/out'}:action==='select-video'?['/video.mp4']:null);
+  render(<App/>);
+  await screen.findByText('Backend connected');
+  fireEvent.click(screen.getByRole('button',{name:'Import video'}));
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/batch/import',{method:'POST',body:JSON.stringify({name:'video.mp4',files:['/video.mp4'],output_folder:'/out',mode:'review',consent:false})}));
+  expect(document.querySelector('dialog').open).toBe(false);
  });
  it('opens from settings and model permissions, then dismisses without changing consent',async()=>{
   render(<App/>);

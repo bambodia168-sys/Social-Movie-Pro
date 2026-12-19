@@ -7,11 +7,11 @@ const profiles={
  balanced:{whisper_size:'small',device:'auto',tts_engine:'gguf'},
  professional:{whisper_size:'medium',device:'auto',tts_engine:'voxcpm'}
 };
-export default function StudioSettings({open,onClose,mode,setMode,consent,setConsent,outputFolder,defaultOutput,chooseOutput,resetOutput,importing,system,project,aiBusy,onSaveAI,preferences={},setPreferences=()=>{},t=x=>x}){
+export default function StudioSettings({open,requestedEngine,onClose,mode,setMode,consent,setConsent,outputFolder,defaultOutput,chooseOutput,resetOutput,importing,system,project,aiBusy,onSaveAI,preferences={},setPreferences=()=>{},t=x=>x}){
  const ref=React.useRef(null);
  const [ai,setAI]=React.useState({profile:'standard',...profiles.standard});
  const [saving,setSaving]=React.useState(false),[feedback,setFeedback]=React.useState('');
- React.useEffect(()=>{if(open){setAI(system?.ai_settings||{profile:'standard',...profiles.standard});setFeedback('')}},[open]);
+ React.useEffect(()=>{if(open){setAI({...system?.ai_settings||{profile:'standard',...profiles.standard},...(requestedEngine?{tts_engine:requestedEngine}:{})});setFeedback('')}},[open,requestedEngine]);
  async function saveAI(apply){
    setSaving(true);setFeedback('');
    try{const result=await onSaveAI(ai,apply?project:null);setFeedback(apply?t('Updated episodes')+': '+result.updated:t('AI defaults saved'))}
@@ -50,7 +50,16 @@ export default function StudioSettings({open,onClose,mode,setMode,consent,setCon
     </select></label>
     <label className="block text-xs mt-3">{t('Speech recognition')}<select className="field mt-1" value={ai.whisper_size} disabled={aiBusy||saving} onChange={e=>setAI({...ai,whisper_size:e.target.value})}><option value="small">Whisper Small</option><option value="medium">Whisper Medium</option></select></label>
     <label className="block text-xs mt-3">{t('Hardware acceleration')}<select className="field mt-1" value={ai.device} disabled={aiBusy||saving} onChange={e=>setAI({...ai,device:e.target.value})}><option value="auto">{t('Automatic')}</option><option value="cpu">CPU</option></select></label>
-    {ai.tts_engine!=='edge'&&<div className="mt-3 rounded-lg bg-slate-800 p-3 text-xs space-y-2"><p>{t('Optional runtime')}: {system.voice_runtimes?.[ai.tts_engine]?.runtime_present?t('Detected — not yet tested'):t('Not installed')}</p><p>{t('Model weights')}: {system.voice_runtimes?.[ai.tts_engine]?.weights_present?t('Installed'):t('Download in Model Manager')}</p><p className="break-all text-slate-400">{system.voice_runtimes?.[ai.tts_engine]?.runtime_path}</p><p>{t('See docs/V0.3.0.md for optional runtime setup. No automatic executable downloads.')}</p></div>}
+    {ai.tts_engine!=='edge'&&<div className="mt-3 rounded-lg bg-slate-800 p-3 text-xs space-y-2"><p>{t('Optional runtime')}: {system.voice_runtimes?.[ai.tts_engine]?.runtime_present?t('Detected — not yet tested'):t('Not installed')}</p><p>{t('Model weights')}: {system.voice_runtimes?.[ai.tts_engine]?.weights_present?t('Installed'):t('Download in Model Manager')}</p><p className="break-all text-slate-400">{system.voice_runtimes?.[ai.tts_engine]?.runtime_path}</p><p>{t('Model downloads contain weights only. Install the separate runtime before processing; no automatic executable downloads.')}</p>
+     {ai.tts_engine==='voxcpm'&&<details><summary className="cursor-pointer text-indigo-300">{t('Full runtime setup')}</summary><p>Install Python 3.11 first. Run in {system.platform==='Windows'?'PowerShell':'Terminal'}:</p><pre className="whitespace-pre-wrap break-all select-all bg-slate-900 p-2 mt-2">{system.platform==='Windows'?`py -3.11 -m venv "$HOME\\.socialmoviepro\\engines\\voxcpm"
+$python = "$HOME\\.socialmoviepro\\engines\\voxcpm\\Scripts\\python.exe"
+& $python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+& $python -m pip install voxcpm soundfile
+& $python -c "import voxcpm, torch; print(torch.__version__)"`:`python3.11 -m venv "$HOME/.socialmoviepro/engines/voxcpm"
+"$HOME/.socialmoviepro/engines/voxcpm/bin/python" -m pip install voxcpm soundfile
+"$HOME/.socialmoviepro/engines/voxcpm/bin/python" -c 'import voxcpm, torch; print(torch.__version__)'`}</pre><p>Refresh, then preview a short Khmer line. Native runtime compatibility is experimental, particularly Intel Mac.</p></details>}
+     {ai.tts_engine==='gguf'&&<p>Build the compatible voxcpm2-cli and required libraries as described in docs/V0.3.0.md; put them at the runtime path above.</p>}
+     <button className="secondary text-xs" disabled={aiBusy||saving} onClick={()=>setAI({...ai,tts_engine:'edge'})}>{t('Choose Edge TTS (online)')}</button><p>To recover existing episodes, apply the chosen settings to the selected unfinished project. Your model downloads are preserved.</p></div>}
     <label className="flex gap-2 items-center mt-3 text-sm"><input type="checkbox" checked={ai.auto_timing!==false} disabled={aiBusy||saving} onChange={e=>setAI({...ai,auto_timing:e.target.checked})}/>{t('Automatic timing recovery')}</label><p className="text-xs text-slate-400 mt-1">Retry Edge voices and redistribute nearby timing when needed. Keeps video length unchanged and does not cut dialogue. Save or apply to a project.</p>
     <p className="mt-3 text-xs text-slate-400">{t('One episode at a time. Engine choices are saved per episode; no silent voice fallback.')}</p>
     <div className="flex flex-wrap gap-2 mt-3"><button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(false)}>{t('Save defaults for new imports')}</button>{project&&<button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(true)}>{t('Apply to unfinished episodes in selected project')}</button>}</div>

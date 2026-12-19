@@ -17,3 +17,10 @@ test('multiple files are sent together; cancelled dialog submits nothing',async(
  assert.equal(result.openInStudio,null);
  assert.equal(await importMediaRequest({...options,folderMode:false,invoke:async()=>null,post:()=>assert.fail('cancel must not import')}),null);
 });
+
+test('permission acknowledgement is not necessary for local selection and import',async()=>{
+ for(const folderMode of [false,true]){
+  const result=await importMediaRequest({...options,consent:false,folderMode,invoke:async action=>{assert.equal(action,folderMode?'select-folder':'select-video');return folderMode?'/clips':['/clips/1.mp4']},post:async(_,body)=>{assert.equal(body.consent,false);return {count:1,job_ids:['one']}}});
+  assert.equal(result.count,1);
+ }
+});
