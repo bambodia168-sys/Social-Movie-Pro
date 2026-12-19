@@ -25,6 +25,34 @@ MAX_GAP_EXTENSION = 2.0
 class TimingOverflow(ValueError):
     pass
 
+# Speech timestamps can extend slightly beyond decoded media boundaries.
+# Correct only small, overlapping excursions; larger or empty cues require review.
+SOURCE_BOUNDARY_TOLERANCE = .5
+
+def normalize_source_timings(segments, video_duration):
+    import math
+    if not math.isfinite(video_duration) or video_duration <= 0:
+        raise ValueError("Could not determine a positive source video duration")
+    normalized, issues = [], []
+    for index, row in enumerate(segments, 1):
+        original = dict(row)
+        start, end = row["start"], row["end"]
+        valid = math.isfinite(start) and math.isfinite(end) and end > start
+        if valid and 0 <= start < end <= video_duration:
+            normalized.append(original)
+            continue
+        if (valid and start >= -SOURCE_BOUNDARY_TOLERANCE
+                and end <= video_duration + SOURCE_BOUNDARY_TOLERANCE
+                and min(video_duration, end) - max(0., start) >= .05):
+            normalized.append(dict(original, start=max(0., start), end=min(video_duration, end)))
+            continue
+        normalized.append(original)
+        issues.append({"id": row.get("id"), "line": index, "kind": "source_timing",
+            "message": f"Line {index}: Subtitle timing falls outside the video or is invalid "
+                       f"({start:.3f}s–{end:.3f}s; source duration {video_duration:.3f}s). "
+                       "Set a positive interval within the source duration, then save and retry."})
+    return normalized, issues
+
 def available_slot(segments, index, video_duration):
     """Borrow at most two seconds of trailing silence, never the next line."""
     row = segments[index]

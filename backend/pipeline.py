@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 from config import FFMPEG, FFPROBE, MODELS
-from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_digital_padding, require_audible_audio
+from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_digital_padding, require_audible_audio, normalize_source_timings
 
 from voices import VOICES
 from quality import validate_output
@@ -159,6 +159,12 @@ async def _process_job(job, segments, report, save_segments, voice_session):
     cached=marker.exists() and marker.read_text(encoding="utf-8")==fingerprint
     if marker.exists() and not cached and segments:
         raise ValueError("Source file has changed; reimport as a new episode")
+    # Validate saved dialogue before repeating expensive audio stages on retry.
+    source_duration=await asyncio.to_thread(duration, job["source_path"])
+    if segments:
+        segments, issues=normalize_source_timings(segments, source_duration)
+        if issues:
+            return {"review_required": True, "segments": segments, "timing_issues": issues}
     if not cached or not original.exists():
         await asyncio.to_thread(extract, job["source_path"], original)
     
@@ -203,6 +209,9 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         for s, kh in zip(segments, translations): s["khmer"] = kh
         if len(translations) != len(segments): raise ValueError("Translation engine returned an incomplete result")
         if save_segments: segments=save_segments(segments)
+        segments, issues=normalize_source_timings(segments, source_duration)
+        if issues:
+            return {"review_required": True, "segments": segments, "timing_issues": issues}
         if job.get("mode") != "auto":
             return {"review_required": True, "segments": segments}
     if any(s.get("cast_origin")=="unassigned" and not s.get("approved") for s in segments):
@@ -232,9 +241,6 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         return {"review_required": True, "segments": segments}
     if any(not s.get("khmer", "").strip() for s in segments):
         raise ValueError("Untranslated segments must be reviewed before rendering")
-    source_duration=duration(job["source_path"])
-    if any(s["start"]<0 or s["end"]>source_duration+.02 or s["end"]<=s["start"] for s in segments):
-        raise ValueError("Subtitle timing falls outside the video")
     if job.get("tts_engine","edge")!="edge" or job.get("device")=="cpu":
         import gc
         gc.collect()

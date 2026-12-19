@@ -21,7 +21,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.7")
+app = FastAPI(title="Social Movie Pro", version="0.3.8")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -66,12 +66,12 @@ def startup():
     init()
     # Repair legacy stale translation warnings after upgrading without changing timing flags.
     with connection() as db:
-        for job in db.execute("SELECT id FROM jobs WHERE status='awaiting_review' AND stage='timing_review'").fetchall():
+        for job in db.execute("SELECT DISTINCT j.id FROM jobs j JOIN segments s ON s.job_id=j.id WHERE j.status NOT IN ('running','completed') AND (s.timing_warning IS NOT NULL OR j.stage='timing_review')").fetchall():
             reconcile_review(db, job["id"])
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.7"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.8"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -386,13 +386,13 @@ async def execute(jid):
         with connection() as db:
             db.execute("UPDATE segments SET timing_warning=NULL WHERE job_id=?", (jid,))
             for segment in result.get("segments",[]):
-                if segment.get("id"): db.execute("UPDATE segments SET khmer=?,approved=?,speaker=?,voice=?,cast_origin=?,cast_confidence=?,cast_note=? WHERE id=? AND job_id=?",(segment["khmer"],segment.get("approved",0),segment.get("speaker","SPEAKER_001"),segment.get("voice","male"),segment.get("cast_origin","unassigned"),segment.get("cast_confidence"),segment.get("cast_note"),segment["id"],jid))
+                if segment.get("id"): db.execute("UPDATE segments SET start=?,end=?,khmer=?,approved=?,speaker=?,voice=?,cast_origin=?,cast_confidence=?,cast_note=? WHERE id=? AND job_id=?",(segment["start"],segment["end"],segment["khmer"],segment.get("approved",0),segment.get("speaker","SPEAKER_001"),segment.get("voice","male"),segment.get("cast_origin","unassigned"),segment.get("cast_confidence"),segment.get("cast_note"),segment["id"],jid))
             if result.get("review_required"):
                 issues = result.get("timing_issues", [])
                 for issue in issues:
                     db.execute("UPDATE segments SET timing_warning=? WHERE id=? AND job_id=?", (issue["message"], issue["id"], jid))
-                message = f"{len(issues)} dialogue line(s) need translation review." if any(i.get("kind")=="translation" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Automatic recovery could not fit these lines safely. Open the episode to see each line’s measured speech and available time." if issues else None
-                db.execute("UPDATE jobs SET status='awaiting_review',stage=?,progress=?,error=? WHERE id=?", ("timing_review" if issues else "awaiting_review", .80 if issues else .50, message, jid))
+                message = f"{len(issues)} dialogue line(s) need translation review." if any(i.get("kind")=="translation" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Open the episode to see the invalid source timestamps and exact video duration." if any(i.get("kind")=="source_timing" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Automatic recovery could not fit these lines safely. Open the episode to see each line’s measured speech and available time." if issues else None
+                db.execute("UPDATE jobs SET status='awaiting_review',stage=?,progress=?,error=? WHERE id=?", ("timing_review" if issues else "awaiting_review", .50 if any(i.get("kind")=="source_timing" for i in issues) else .80 if issues else .50, message, jid))
             else:
                 db.execute("UPDATE jobs SET status='completed',stage='completed',progress=1,error=NULL WHERE id=?",(jid,))
     except JobCancelled:
