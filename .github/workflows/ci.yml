@@ -13,8 +13,8 @@ jobs:
           node-version: '22'
       - run: npm install
       - run: npm run build:ui
-      - run: npx vitest run src/components/StudioSettings.test.jsx
-      - run: node --test scripts/sign-macos-adhoc.test.cjs scripts/import-media.test.mjs
+      - run: npx vitest run src/components
+      - run: node --test scripts/sign-macos-adhoc.test.cjs scripts/import-media.test.mjs scripts/bambodia-client.test.cjs scripts/bambodia-package.test.cjs
   backend:
     runs-on: ubuntu-latest
     steps:
