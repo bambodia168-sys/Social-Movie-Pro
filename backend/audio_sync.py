@@ -20,6 +20,8 @@ def require_audible_audio(path):
         raise ValueError("Generated audio is silent or unreadable; check the voice engine.")
 
 MAX_SPEECH_SPEED = 1.30
+# Only automatic recovery may use these elevated pitch-preserving tempo caps.
+ADAPTIVE_SPEECH_SPEEDS = (1.45, 1.60, 1.75)
 MAX_GAP_EXTENSION = 2.0
 
 class TimingOverflow(ValueError):
@@ -155,7 +157,7 @@ MAX_EARLY_SHIFT = 0.85
 MAX_LATE_SHIFT = 1.5
 ALIGN_HEADROOM = .04
 
-def reflow_dialogue(segments, lengths, video_duration):
+def reflow_dialogue(segments, lengths, video_duration, *, max_speed=MAX_SPEECH_SPEED, early_shift=MAX_EARLY_SHIFT, late_shift=MAX_LATE_SHIFT, gap_extension=MAX_GAP_EXTENSION):
     """Find a bounded, ordered, nonoverlapping layout for all spoken clips.
 
     The minimum length includes headroom for atempo's sample rounding. Never
@@ -170,13 +172,13 @@ def reflow_dialogue(segments, lengths, video_duration):
     if any(not math.isfinite(d) or d <= 0 for d in lengths):
         raise ValueError("Invalid speech duration")
     order = sorted(range(len(segments)), key=lambda i: (segments[i]["start"], i))
-    least = [min(d, d / MAX_SPEECH_SPEED + ALIGN_HEADROOM) for d in lengths]
-    earliest = [max(0., s["start"] - MAX_EARLY_SHIFT) for s in segments]
-    latest_end = [min(video_duration, s["end"] + MAX_GAP_EXTENSION) for s in segments]
+    least = [min(d, d / max_speed + ALIGN_HEADROOM) for d in lengths]
+    earliest = [max(0., s["start"] - early_shift) for s in segments]
+    latest_end = [min(video_duration, s["end"] + gap_extension) for s in segments]
     latest_start = [0.] * len(segments)
     boundary = video_duration
     for i in reversed(order):
-        latest_start[i] = min(segments[i]["start"] + MAX_LATE_SHIFT,
+        latest_start[i] = min(segments[i]["start"] + late_shift,
                               latest_end[i] - least[i], boundary - least[i])
         if latest_start[i] < earliest[i] - 1e-8:
             return None
@@ -197,8 +199,9 @@ def reflow_dialogue(segments, lengths, video_duration):
         result[i] = (starts[i], slot)
     return result
 
-def trim_digital_padding(source, output):
-    """Remove only near-zero *edge* samples, keeping 80 ms of safety padding.
+def trim_digital_padding(source, output, *, quiet_peak=2, quiet_rms=None, guard_seconds=.08):
+    """Remove only near-zero *edge* samples, keeping safety padding. Optional low-level edge-noise trimming uses
+    conservative peak and RMS thresholds; internal pauses remain intact.
 
     No internal pauses or voiced samples are removed. Unsupported WAV files
     stay untouched; the raw TTS checkpoint is never overwritten.
@@ -220,14 +223,16 @@ def trim_digital_padding(source, output):
                 samples = array.array("h", reader.readframes(block))
                 if sys.byteorder != "little":
                     samples.byteswap()
-                return len(samples) == block * channels and max(map(abs, samples), default=0) <= 2
+                return (len(samples) == block * channels
+                        and max(map(abs, samples), default=0) <= quiet_peak
+                        and (quiet_rms is None or sum(v*v for v in samples) <= len(samples)*quiet_rms**2))
             head = 0
             while head + block <= search and quiet(head):
                 head += block
             tail = 0
             while tail + block <= search and quiet(total-tail-block):
                 tail += block
-            guard = int(.08 * rate)
+            guard = int(guard_seconds * rate)
             start = max(0, head-guard)
             end = total-max(0, tail-guard)
             if start + total-end < int(.12*rate) or end-start < int(.15*rate):
@@ -246,3 +251,12 @@ def trim_digital_padding(source, output):
         return output
     except (OSError, EOFError, wave.Error, subprocess.CalledProcessError):
         return source
+
+
+def trim_quiet_padding(source, output):
+    """Trim sustained, very quiet TTS edge padding, not internal pauses.
+
+    Peak <= -54 dBFS and RMS <= -66 dBFS, with a 120 ms guard.
+    Keep the original raw file and do not trim ordinary quiet speech.
+    """
+    return trim_digital_padding(source, output, quiet_peak=64, quiet_rms=16, guard_seconds=.12)
