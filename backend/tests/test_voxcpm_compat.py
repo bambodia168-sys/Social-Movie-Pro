@@ -48,3 +48,13 @@ def test_unrelated_inference_error_is_not_retried():
         with pytest.raises(TypeError,match="incompatible dtype"):
             worker.CompatibleGeneration(Broken()).generate("a",1)
         seed.assert_not_called()
+
+
+def test_reference_and_fast_steps_supported():
+    class Modern:
+        def generate(self,**kwargs): return self._generate(**kwargs)
+        def _generate(self,text,normalize,denoise,cfg_value,inference_timesteps,seed,reference_wav_path=None):
+            return (seed,inference_timesteps,reference_wav_path)
+    adapter=worker.CompatibleGeneration(Modern())
+    assert adapter.reference_supported()
+    assert adapter.generate("សួស្តី",123,10,"anchor.wav")== (123,10,"anchor.wav")

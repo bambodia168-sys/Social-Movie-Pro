@@ -39,3 +39,11 @@ VOICES.update({
     'announcer_female': preset('27','Female announcer','អ្នកប្រកាសស្រី','f',1,-2),
     'neutral': preset('28','Neutral / uncertain','សំឡេងធម្មតា','f',0,0),
 })
+
+# Family roles are explicit cast choices, never inferred from pitch alone.
+VOICES.update({
+    'daughter': preset('29','Daughter','កូនស្រី','f',8,3),
+    'son': preset('30','Son','កូនប្រុស','m',6,3),
+    'sister': preset('31','Sister','បងស្រី / ប្អូនស្រី','f',3,0),
+    'brother': preset('32','Brother','បងប្រុស / ប្អូនប្រុស','m',0,0),
+})

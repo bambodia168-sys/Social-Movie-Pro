@@ -24,8 +24,8 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("mpeg4", video_encoding_options("h264", True, ""))
         self.assertIn("libx264", video_encoding_options("h264", True, "libx264"))
     def test_presets(self):
-        self.assertEqual(len(VOICES),28)
-        self.assertEqual(len({v["id"] for v in VOICES.values()}),28)
+        self.assertEqual(len(VOICES),32)
+        self.assertEqual(len({v["id"] for v in VOICES.values()}),32)
     def test_real_render(self):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); source=d/"source.mp4"; wav=d/"voice.wav"; output=d/"output.mp4"

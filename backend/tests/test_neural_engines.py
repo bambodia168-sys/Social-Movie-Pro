@@ -101,7 +101,7 @@ def test_full_worker_protocol_reuses_process_and_releases(tmp_path,legacy):
         " def generate(self,*args,**kw): return self._generate(*args,**kw)\n"
         f" def _generate(self,{signature}):\n"
         "  assert 'សួស្តី' in text\n"
-        "  assert cfg_value==2.0 and inference_timesteps==20\n"
+        "  assert cfg_value==2.0 and inference_timesteps==10\n"
         +seed_check+
         "  print('inference log')\n"
         "  return [0]*4800\n",encoding="utf-8")
@@ -172,3 +172,24 @@ def test_preview_engine_override_is_explicit_and_does_not_change_job(tmp_path):
         assert result["engine"]=="voxcpm" and used==["voxcpm"]
         with database.connection() as db:
             assert db.execute("SELECT tts_engine FROM jobs WHERE id='old'").fetchone()[0]=="edge"
+
+
+def test_background_preview_poll_and_cancel():
+    async def go():
+        async def result(payload,reserved=False):
+            assert reserved
+            await asyncio.sleep(.01)
+            return {"audio":"data:audio/wav;base64,ABCD","engine":"voxcpm"}
+        payload=server.VoicePreview(text="សួស្តី",voice="female",consent=True)
+        with patch.object(server,"generate_preview",result):
+            started=await server.start_preview(payload,AUTH)
+            pid=started["id"]
+            assert (await server.preview_status(pid,AUTH))["status"]=="generating"
+            await server.preview_tasks[pid]["task"]
+            assert (await server.preview_status(pid,AUTH))["status"]=="completed"
+            assert "voice-preview" not in server.active
+            second=await server.start_preview(payload,AUTH)
+            assert (await server.cancel_preview(second["id"],AUTH))["status"]=="cancelled"
+            assert "voice-preview" not in server.active
+        server.preview_tasks.clear()
+    asyncio.run(go())

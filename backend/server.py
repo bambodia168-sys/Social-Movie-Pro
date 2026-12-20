@@ -21,7 +21,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.12")
+app = FastAPI(title="Social Movie Pro", version="0.3.13")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -71,7 +71,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.12"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.13"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -542,6 +542,7 @@ class RenderSettings(BaseModel):
     ducking: bool=False
     export_quality: Literal["source","high","standard","compact"]="source"
     audio_bitrate: Literal[128,192,256,320]=192
+    voxcpm_steps: Literal[10,20] | None=None
 
 @app.patch("/jobs/{job_id}/settings")
 def set_settings(job_id: str, settings: RenderSettings, authorization: str | None=Header(None)):
@@ -552,6 +553,7 @@ def set_settings(job_id: str, settings: RenderSettings, authorization: str | Non
         if not p.is_file() or p.suffix.lower() not in {".png",".jpg",".jpeg",".webp"}: raise HTTPException(400,"Invalid logo")
     if settings.subtitle_mode not in {"khmer","none"}: raise HTTPException(400,"Invalid subtitle mode")
     fields=settings.model_dump()
+    if fields["voxcpm_steps"] is None: fields.pop("voxcpm_steps")
     with connection() as db:
         cursor=db.execute("UPDATE jobs SET "+", ".join(f"{k}=?" for k in fields)+" WHERE id=? AND status NOT IN ('running','completed')",(*fields.values(),job_id))
         if not cursor.rowcount: raise HTTPException(404,"Episode not found")
@@ -607,6 +609,33 @@ def set_cast(project_id: str, entry: CastEntry, authorization: str|None=Header(N
             (SELECT id FROM jobs WHERE project_id=? AND status NOT IN ('running','completed'))""",(entry.voice,entry.speaker,project_id))
     return entry.model_dump()
 
+class CharacterLock(BaseModel):
+    speaker: str = Field(min_length=1,max_length=100)
+    name: str = Field(min_length=1,max_length=100)
+    voice: str
+
+@app.post("/subtitles/{job_id}/lock-character")
+def lock_character(job_id: str, entry: CharacterLock, authorization: str | None=Header(None)):
+    auth(authorization)
+    if entry.voice not in VOICES or not entry.name.strip(): raise HTTPException(400,"Choose a valid name and voice")
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for active processing")
+    with connection() as db:
+        job=db.execute("SELECT project_id,status FROM jobs WHERE id=?",(job_id,)).fetchone()
+        if not job or job["status"] in ("running","completed"): raise HTTPException(409,"Create an editable take first")
+        name=entry.name.strip()
+        # Explicit user action updates the whole selected group, including
+        # approvals (which are reset so changed audio can be reviewed).
+        result=db.execute("""UPDATE segments SET speaker=?,voice=?,approved=0,cast_origin='manual',
+            cast_confidence=NULL,cast_note=NULL WHERE job_id=? AND speaker=?""",
+            (name,entry.voice,job_id,entry.speaker))
+        if not result.rowcount: raise HTTPException(404,"Character group not found")
+        # Same named character within the episode must have the same voice.
+        db.execute("""UPDATE segments SET voice=?,approved=0,cast_origin='manual',cast_confidence=NULL,cast_note=NULL
+            WHERE job_id=? AND speaker=?""",(entry.voice,job_id,name))
+        db.execute("INSERT INTO cast VALUES (?,?,?) ON CONFLICT(project_id,speaker) DO UPDATE SET voice=excluded.voice",
+                   (job["project_id"],name,entry.voice))
+    return {"updated":result.rowcount,"speaker":name,"voice":entry.voice}
+
 @app.get("/projects/{project_id}/translation-memory")
 def get_memory(project_id: str, authorization: str|None=Header(None)):
     auth(authorization)
@@ -648,13 +677,16 @@ class VoicePreview(BaseModel):
 @app.post("/voices/preview")
 async def preview_voice(payload: VoicePreview, authorization: str | None=Header(None)):
     auth(authorization)
+    return await generate_preview(payload)
+
+async def generate_preview(payload, reserved=False):
     if not payload.consent or payload.voice not in VOICES: raise HTTPException(400,"Consent and valid voice required")
     target=ROOT/"previews"/(str(uuid.uuid4())+".wav")
-    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for active processing")
+    if not reserved and (active or queue_state["worker"] is not None or models_busy()): raise HTTPException(409,"Wait for active processing")
     settings=ai_defaults()
     if payload.job_id:
         with connection() as db:
-            row=db.execute("SELECT tts_engine,device FROM jobs WHERE id=?",(payload.job_id,)).fetchone()
+            row=db.execute("SELECT tts_engine,device,voxcpm_steps FROM jobs WHERE id=?",(payload.job_id,)).fetchone()
             if not row: raise HTTPException(404,"Episode not found")
             settings=dict(row)
     if payload.tts_engine: settings={**settings,"tts_engine":payload.tts_engine}
@@ -671,6 +703,54 @@ async def preview_voice(payload: VoicePreview, authorization: str | None=Header(
     finally:
         target.unlink(missing_ok=True)
         active.discard("voice-preview")
+
+# The desktop IPC has a 90-second HTTP deadline. Long inference runs
+# independently of that request, with a bounded task and explicit cancellation.
+preview_tasks = {}
+
+@app.post("/voices/preview/start")
+async def start_preview(payload: VoicePreview, authorization: str | None=Header(None)):
+    auth(authorization)
+    if not payload.consent or payload.voice not in VOICES: raise HTTPException(400,"Consent and valid voice required")
+    if active or queue_state["worker"] is not None or models_busy(): raise HTTPException(409,"Wait for active processing")
+    preview_tasks.clear()  # at most one active preview, discard prior audio
+    pid=str(uuid.uuid4())
+    state={"status":"generating"}
+    preview_tasks[pid]=state
+    active.add("voice-preview")
+    async def work():
+        try:
+            result=await asyncio.wait_for(generate_preview(payload,reserved=True),660)
+            state.update(status="completed",**result)
+        except asyncio.CancelledError:
+            state.update(status="cancelled")
+        except Exception as exc:
+            state.update(status="failed",error=str(getattr(exc,"detail",None) or exc or "Voice preview timed out")[:400])
+        finally:
+            active.discard("voice-preview")
+    task=asyncio.create_task(work())
+    state["task"]=task
+    return {"id":pid}
+
+@app.get("/voices/preview/status/{preview_id}")
+async def preview_status(preview_id: str, authorization: str | None=Header(None)):
+    auth(authorization)
+    state=preview_tasks.get(preview_id)
+    if state is None: raise HTTPException(404,"Preview expired")
+    return {k:v for k,v in state.items() if k!="task"}
+
+@app.post("/voices/preview/cancel/{preview_id}")
+async def cancel_preview(preview_id: str, authorization: str | None=Header(None)):
+    auth(authorization)
+    state=preview_tasks.get(preview_id)
+    if state is None: raise HTTPException(404,"Preview expired")
+    if state["status"]=="generating":
+        state["task"].cancel()
+        try: await state["task"]
+        except asyncio.CancelledError: pass
+        state.update(status="cancelled")
+        active.discard("voice-preview")
+    return {"status":state["status"]}
 
 @app.websocket("/ws/progress")
 async def progress_ws(ws: WebSocket):

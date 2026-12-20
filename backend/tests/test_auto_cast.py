@@ -59,3 +59,30 @@ class CastingTests(unittest.TestCase):
                 db.execute("UPDATE jobs SET status='completed' WHERE id='j'")
             with self.assertRaises(HTTPException):
                 asyncio.run(server.detect_voices("j","Bearer "+server.TOKEN))
+
+
+    def test_high_pitch_is_not_a_child_and_family_cues(self):
+        rows=[row(0,1),row(1,2,chinese="[女儿] 你好"),row(2,3,chinese="[哥哥] 你好"),row(3,4),row(4,5)]
+        high=(math.log(310),.3,.05,.8)
+        casting.assign_features(rows,[high,None,None,None,None])
+        self.assertEqual(rows[0]["voice"],"neutral")
+        self.assertEqual(rows[0]["cast_confidence"],"low")
+        self.assertEqual(rows[1]["voice"],"daughter")
+        self.assertEqual(rows[2]["voice"],"brother")
+        self.assertNotEqual(rows[3]["speaker"],rows[4]["speaker"])
+
+    def test_lock_all_group_lines_and_preserve_completed(self):
+        import database, server
+        with tempfile.TemporaryDirectory() as temp, patch.object(database,"DATABASE",Path(temp)/"db"):
+            database.init()
+            with database.connection() as db:
+                db.execute("INSERT INTO projects(id,name,source_dir,output_dir) VALUES ('p','P','','')")
+                db.execute("INSERT INTO jobs(id,project_id,source_path) VALUES ('j','p','source')")
+                db.execute("INSERT INTO jobs(id,project_id,source_path,status) VALUES ('old','p','source','completed')")
+                for i,job,speaker,voice in [('a','j','Auto group 1','boy'),('b','j','Auto group 1','female'),('c','j','Mr A','male'),('d','old','Auto group 1','boy')]:
+                    db.execute("INSERT INTO segments(id,job_id,start,end,speaker,voice,approved,cast_origin) VALUES (?,?,0,1,?,?,1,'auto')",(i,job,speaker,voice))
+            server.lock_character('j',server.CharacterLock(speaker='Auto group 1',name='Mr A',voice='male'),'Bearer '+server.TOKEN)
+            with database.connection() as db:
+                self.assertTrue(all(tuple(r)==('Mr A','male',0,'manual') for r in db.execute("SELECT speaker,voice,approved,cast_origin FROM segments WHERE job_id='j'")))
+                self.assertEqual(db.execute("SELECT voice FROM segments WHERE id='d'").fetchone()[0],"boy")
+                self.assertEqual(db.execute("SELECT voice FROM cast WHERE speaker='Mr A'").fetchone()[0],"male")

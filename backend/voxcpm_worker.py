@@ -4,6 +4,7 @@ import json
 import inspect
 import random
 import sys
+from pathlib import Path
 
 def supports_seed(model):
     """Public generate is a **kwargs wrapper in VoxCPM 2.0.3."""
@@ -32,9 +33,19 @@ class CompatibleGeneration:
         self.model = model
         self.seed_supported = supports_seed(model)
 
-    def generate(self, text, seed):
+    def reference_supported(self):
+        try:
+            public=inspect.signature(self.model.generate).parameters
+            if "reference_wav_path" in public: return True
+            if not any(p.kind==inspect.Parameter.VAR_KEYWORD for p in public.values()): return False
+            return "reference_wav_path" in inspect.signature(self.model._generate).parameters
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    def generate(self, text, seed, steps=20, reference=None):
         kwargs = dict(text=text, normalize=False, denoise=False,
-                      cfg_value=2.0, inference_timesteps=20)
+                      cfg_value=2.0, inference_timesteps=steps)
+        if reference: kwargs["reference_wav_path"]=str(reference)
         if self.seed_supported is not False:
             try:
                 result = self.model.generate(**kwargs, seed=seed)
@@ -64,7 +75,21 @@ def main():
                                  optimize=False,device=sys.argv[2])
                     generator=CompatibleGeneration(model)
                 import soundfile as sf
-                audio=generator.generate(req["text"],req["seed"])
+                reference=None
+                if req.get("reference") and generator.reference_supported():
+                    # A synthetic reference, not a clone of a real actor. Reuse
+                    # the same voice design across utterances and application runs.
+                    reference=Path(req["reference"])
+                    reference.parent.mkdir(parents=True,exist_ok=True)
+                    if not reference.is_file():
+                        temp=reference.with_suffix(".partial.wav")
+                        try:
+                            anchor=generator.generate(req["reference_text"],req["seed"],20)
+                            sf.write(str(temp),anchor,model.tts_model.sample_rate)
+                            temp.replace(reference)
+                        finally:
+                            temp.unlink(missing_ok=True)
+                audio=generator.generate(req["text"],req["seed"],req.get("steps",20),reference)
                 sf.write(req["output"],audio,model.tts_model.sample_rate)
             response={"ok":True}
         except Exception as exc:

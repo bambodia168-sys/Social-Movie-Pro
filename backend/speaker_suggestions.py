@@ -44,10 +44,26 @@ def features(pcm):
     if not measured or len(measured)<2: return None
     hz=median(x[0] for x in measured)
     spread=median(abs(math.log(x[0]/hz)) for x in measured)
-    return (math.log(hz),median(x[1] for x in measured),spread,len(measured)/max(1,len(frames)))
+    base=(math.log(hz),median(x[1] for x in measured),spread,len(measured)/max(1,len(frames)))
+    # Spectral shape provides an extra similarity cue beyond pitch. It is
+    # deliberately not a biometric identity/age/gender classifier.
+    try:
+        import numpy as np
+        samples=np.asarray(pcm,dtype=float)
+        windows=samples[:len(samples)//400*400].reshape(-1,400)
+        power=np.abs(np.fft.rfft(windows*np.hanning(400),axis=1))**2
+        bands=np.stack([power[:,a:b].sum(axis=1) for a,b in ((8,25),(25,50),(50,85),(85,120),(120,170),(170,200))],axis=1)
+        valid=bands.sum(axis=1)>0
+        if valid.any():
+            fractions=bands[valid]/bands[valid].sum(axis=1,keepdims=True)
+            return base+tuple(np.median(np.sqrt(fractions),axis=0).tolist())
+    except ImportError:
+        pass
+    return base
 
 # Only explicit tags, not dialogue talking *about* a family member.
 CUES={
+    'daughter':'daughter','女儿':'daughter','son':'son','儿子':'son','sister':'sister','姐姐':'sister','妹妹':'sister','brother':'brother','哥哥':'brother','弟弟':'brother',
     'old man':'old_man','老人男':'old_man','老爷爷':'old_man','old lady':'old_lady','老妇人':'old_lady',
     'grandfather':'grandfather','爷爷':'grandfather','外公':'grandfather','grandmother':'grandmother','奶奶':'grandmother','外婆':'grandmother',
     'father':'father','爸爸':'father','mother':'mother','妈妈':'mother',
@@ -69,18 +85,20 @@ def can_assign(row):
     return not row.get("approved") and row.get("cast_origin","unassigned") != "manual"
 
 def _distance(a,b):
-    return math.sqrt(((a[0]-b[0])/.24)**2+((a[1]-b[1])/.36)**2+((a[2]-b[2])/.22)**2)
+    basic=((a[0]-b[0])/.30)**2+((a[1]-b[1])/.45)**2+((a[2]-b[2])/.25)**2
+    spectral=sum((x-y)**2 for x,y in zip(a[4:],b[4:]))/.65**2
+    return math.sqrt(basic+spectral)
 
 def assign_features(segments, observations, prefix="Auto speaker"):
     """Assign deterministic episode-local acoustic groups; never replace manual/approved rows."""
     clusters=[]
-    for row,obs in zip(segments,observations):
+    for line_index,(row,obs) in enumerate(zip(segments,observations),1):
         if not can_assign(row): continue
         span=max(0,row["end"]-row["start"])
         row.update(cast_origin="auto",cast_confidence="low",cast_note="No reliable acoustic match; review this voice.")
         cue=explicit_cue(row)
         if obs is None and not cue:
-            row.update(speaker=prefix+" · Uncertain",voice="neutral")
+            row.update(speaker=f"{prefix} · Uncertain {line_index:03d}",voice="neutral")
             continue
         # Explicit role tags constrain clusters. Untagged lines cannot invent roles.
         candidates=[(_distance(obs,c["feature"]),i) for i,c in enumerate(clusters)
@@ -90,7 +108,7 @@ def assign_features(segments, observations, prefix="Auto speaker"):
         distance,index=min(candidates,default=(999,-1))
         if distance>1.0:
             if len(clusters)>=24:
-                row.update(speaker=prefix+" · Uncertain",voice=cue or "neutral",cast_note="Too many acoustic groups; review this voice.")
+                row.update(speaker=f"{prefix} · Uncertain {line_index:03d}",voice=cue or "neutral",cast_note="Too many acoustic groups; review this voice.")
                 continue
             index=len(clusters);clusters.append(dict(feature=obs,cue=cue,rows=[],seconds=0))
         cluster=clusters[index];cluster["rows"].append((row,obs,distance));cluster["seconds"]+=span
@@ -105,7 +123,7 @@ def assign_features(segments, observations, prefix="Auto speaker"):
         if not c["cue"]: ranked.setdefault(register,[]).append(index)
     pools={"lower":["male","supporting_male","extra_male","mature_male","young_adult_male"],
            "higher":["female","supporting_female","extra_female","mature_female","young_adult_female"],
-           "high":["girl","boy","teen_female","teen_male"]}
+           "high":["neutral"]}
     chosen={}
     for register,indices in ranked.items():
         for rank,index in enumerate(sorted(indices,key=lambda i:(-clusters[i]["seconds"],i))):
@@ -114,9 +132,9 @@ def assign_features(segments, observations, prefix="Auto speaker"):
         for row,obs,distance in c["rows"]:
             voice=c["cue"] or chosen[index]
             reliable=obs is not None and obs[3]>=.5 and obs[2]<.17 and (distance<=.75 or len(c["rows"])>=2)
-            confidence="medium" if reliable or c["cue"] else "low"
+            confidence="medium" if (reliable and c["register"]!="high") or c["cue"] else "low"
             note=("Explicit transcript character tag; verify the role." if c["cue"] else
-                  "High-register style suggestion; age and gender are not established." if c["register"]=="high" else
+                  "High register alone cannot identify age or gender; select and lock the correct character voice." if c["register"]=="high" else
                   "Acoustic similarity and dialogue time; review character and voice.")
             row.update(speaker=f"{prefix} {index+1:02d}",voice=voice,cast_confidence=confidence,cast_note=note)
     return segments

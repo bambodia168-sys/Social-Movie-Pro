@@ -35,7 +35,16 @@ def voice_seed(key):
 def voice_prompt(text, key):
     preset = VOICES[key]
     role = preset["label"].lower()
-    return f"(Native Cambodian Khmer, {role} voice, natural conversational acting, warm realistic timbre, clear pronunciation, expressive but restrained emotion, natural pauses, no narration or singing){text.strip()}"
+    gender = "adult male" if "Piseth" in preset["voice"] else "adult female"
+    if key in ("boy","girl"): gender="male child" if key=="boy" else "female child"
+    elif key in ("teen_male","teen_female"): gender="male teenager" if key=="teen_male" else "female teenager"
+    elif key in ("grandfather","old_man","grandmother","old_lady"): gender="elderly man" if "Piseth" in preset["voice"] else "elderly woman"
+    elif key in ("daughter","son","sister","brother"): gender="male, age unspecified" if "Piseth" in preset["voice"] else "female, age unspecified"
+    elif key in ("neutral","crowd"): gender="neutral conversational style"
+    return f"(Native Cambodian Khmer, {role} voice, {gender}, natural conversational acting, warm realistic timbre, clear pronunciation, expressive but restrained emotion, natural pauses, no narration or singing){text.strip()}"
+
+def synthesis_steps(job):
+    return 20 if job.get("voxcpm_steps")==20 else 10
 
 def cache_identity(job, key, text):
     engine = job.get("tts_engine") or "edge"
@@ -44,7 +53,8 @@ def cache_identity(job, key, text):
         data = [text, VOICES[key]]
     else:
         path = installed(engine)
-        data = ["neural-v2-natural", engine, path, job.get("device","auto"), key, voice_prompt(text,key), voice_seed(key)]
+        data = ["neural-v2-natural" if engine=="gguf" else "neural-v3-reference", engine, path, job.get("device","auto"), key, voice_prompt(text,key), voice_seed(key)]
+        if engine=="voxcpm": data.append(synthesis_steps(job))
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 def preflight(job, needs_transcription=True):
@@ -134,10 +144,18 @@ class VoiceSession:
                     self.proc=await spawn_runtime(*isolated_python_args(python,worker,model,self.device),
                         cwd=str(python.parent),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.DEVNULL,env=isolated_runtime_env())
-                req=json.dumps({"text":voice_prompt(text,key),"seed":voice_seed(key),"output":str(raw)},ensure_ascii=False)
+                anchor_id=hashlib.sha256(json.dumps(["reference-v1",model,self.device,key,voice_prompt("",key)]).encode()).hexdigest()
+                anchor=ROOT/"voice-references"/(anchor_id+".wav")
+                req=json.dumps({"text":voice_prompt(text,key),"seed":voice_seed(key),"output":str(raw),
+                    "steps":synthesis_steps(self.job), "reference":str(anchor),
+                    "reference_text":voice_prompt("សួស្តី! ថ្ងៃនេះខ្ញុំសប្បាយចិត្តណាស់។ តើអ្នកសុខសប្បាយទេ?",key)},ensure_ascii=False)
                 self.proc.stdin.write((req+"\n").encode("utf-8"))
                 await self.proc.stdin.drain()
-                line=await asyncio.wait_for(self.proc.stdout.readline(),600)
+                try:
+                    line=await asyncio.wait_for(self.proc.stdout.readline(),600)
+                except asyncio.TimeoutError as exc:
+                    await self.close()
+                    raise RuntimeError("VoxCPM2 inference exceeded 10 minutes; try again with the fast profile or check available memory.") from exc
                 if not line: raise RuntimeError("VoxCPM2 runtime exited. Check the Python environment and available memory.")
                 result=json.loads(line.decode("utf-8"))
                 if not result.get("ok"):
