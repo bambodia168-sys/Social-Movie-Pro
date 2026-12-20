@@ -15,20 +15,33 @@ const post=(url,body)=>request(url,{method:'POST',...(body?{body:JSON.stringify(
 export default function App(){
  const [view,setView]=React.useState(()=>localStorage.getItem('smp-view')||'batch'),[jobs,setJobs]=React.useState([]),[selectedId,setSelectedId]=React.useState(()=>localStorage.getItem('smp-episode')||''),[segments,setSegments]=React.useState([]),[draft,setDraft]=React.useState({}),[previewUrl,setPreviewUrl]=React.useState(''),[error,setError]=React.useState(''),[notice,setNotice]=React.useState(''),[status,setStatus]=React.useState('Connecting…'),[voices,setVoices]=React.useState({}),[mode,setMode]=React.useState(()=>localStorage.getItem('smp-mode')==='auto'?'auto':'review'),[consent,setConsentState]=React.useState(()=>localStorage.getItem("smp-ai-media-permissions-v1")==="true"),[queue,setQueue]=React.useState({running:false,paused:false});
  const permissionChanged=React.useRef(false);
+ const permissionSync=React.useRef(Promise.resolve());
+ function backupPermission(accepted){
+   // Serialize writes so a fast accept/revoke cannot leave stale backend consent.
+   const save=permissionSync.current.catch(()=>{}).then(()=>request('/preferences/permissions',{method:'PUT',body:JSON.stringify({accepted})}));
+   permissionSync.current=save;
+   return save;
+ }
  React.useEffect(()=>{
+   if(status!=='Backend connected')return;
    let ignore=false;
    request('/preferences/permissions').then(result=>{
-     if(!ignore&&!permissionChanged.current&&localStorage.getItem("smp-ai-media-permissions-v1")===null&&typeof result?.accepted==="boolean"){
-       localStorage.setItem("smp-ai-media-permissions-v1",String(result.accepted));setConsentState(result.accepted);
+     if(ignore||permissionChanged.current)return;
+     const local=localStorage.getItem('smp-ai-media-permissions-v1');
+     if(local===null&&typeof result?.accepted==='boolean'){
+       localStorage.setItem('smp-ai-media-permissions-v1',String(result.accepted));setConsentState(result.accepted);
+     }else if((local==='true'||local==='false')&&result?.accepted!==(local==='true')){
+       // Repair v0.3.14 decisions saved locally when the bridge blocked backup.
+       return backupPermission(local==='true');
      }
    }).catch(()=>{});
    return()=>{ignore=true};
  },[status]);
  async function setConsent(accepted){
    permissionChanged.current=true;
-   setConsentState(accepted);localStorage.setItem("smp-ai-media-permissions-v1",String(accepted));
-   try{await request('/preferences/permissions',{method:'PUT',body:JSON.stringify({accepted})})}
-   catch(e){setError("Permission saved on this device, but the engine could not save its backup: "+e.message)}
+   setConsentState(accepted);localStorage.setItem('smp-ai-media-permissions-v1',String(accepted));
+   try{await backupPermission(accepted)}
+   catch(e){setError('Permission is saved on this device. Backend backup could not be synchronized; it will retry on relaunch. '+e.message)}
  }
  const [outputFolder,setOutputFolder]=React.useState(()=>localStorage.getItem('smp-output-folder')||''),[defaultOutput,setDefaultOutput]=React.useState(''),[importing,setImporting]=React.useState(false);
  const [previewOverride,setPreviewOverride]=React.useState(null),[renderedRows,setRenderedRows]=React.useState([]);

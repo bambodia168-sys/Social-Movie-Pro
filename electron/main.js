@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const {isAllowedLocalRequest} = require('./local-api.cjs');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -54,8 +55,7 @@ app.whenReady().then(() => {
     if (event.sender !== window?.webContents) throw Error('Invalid API sender');
     const endpoint = payload?.endpoint;
     const method = payload?.method || 'GET';
-    if (typeof endpoint !== 'string' || !/^\/(?:batch|voices|models|projects|system|subtitles|jobs|ai)(?:[/?]|$)/.test(endpoint) ||
-        !['GET','POST','PATCH','PUT','DELETE'].includes(method)) throw Error('Invalid local API request');
+    if (!isAllowedLocalRequest(endpoint, method)) throw Error('Invalid local API request');
     const url = new URL(endpoint, 'http://127.0.0.1:' + PORT);
     if (url.origin !== 'http://127.0.0.1:' + PORT) throw Error('Invalid API origin');
     if (payload.body != null && (typeof payload.body !== 'string' || payload.body.length > 4_000_000)) throw Error('Invalid API body');
@@ -125,3 +125,4 @@ function stopBackend() {
 app.on('before-quit', stopBackend);
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) windowCreate(); });
+

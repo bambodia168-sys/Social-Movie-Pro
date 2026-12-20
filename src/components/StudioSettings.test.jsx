@@ -263,3 +263,31 @@ it('previews selected delivery style without opening settings and applies it to 
  await waitFor(()=>expect(request).toHaveBeenCalledWith('/voices/preview/start',expect.objectContaining({body:expect.stringContaining('"voice_style":"movie"')})));
  expect(onSettings).not.toHaveBeenCalled();
 });
+
+it('repairs consent stored locally by the older broken desktop bridge',async()=>{
+ localStorage.setItem('smp-ai-media-permissions-v1','true');
+ let saved=null;
+ const original=request.getMockImplementation();
+ request.mockImplementation(async(path,options)=>{
+  if(path==='/preferences/permissions'){
+   if(options?.method==='PUT')saved=JSON.parse(options.body).accepted;
+   return {accepted:saved};
+  }
+  return original(path,options);
+ });
+ render(<App/>);
+ await screen.findByText('Backend connected');
+ await waitFor(()=>expect(saved).toBe(true));
+ expect(document.querySelector('dialog').open).toBe(false);
+});
+
+it('clearly distinguishes detected Full from optional missing Lite runtime',async()=>{
+ const {default:ModelManager}=await import('./ModelManager.jsx');
+ const onSetupRuntime=vi.fn();
+ render(<ModelManager models={[{id:'voxcpm',label:'VoxCPM2 Full',installed:true},{id:'gguf',label:'VoxCPM2 Lite Q8',installed:true}]} runtimes={{voxcpm:{runtime_present:true},gguf:{runtime_present:false}}} ai={{tts_engine:'voxcpm'}} consent queue={{}} onDownload={vi.fn()} onSetupRuntime={onSetupRuntime}/>);
+ expect(screen.getByText('Full runtime: Detected — verify with voice preview')).toBeTruthy();
+ expect(screen.getByText('Lite Q8 runtime: Not installed')).toBeTruthy();
+ expect(screen.getByText(/this does not affect Full/)).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Set up Lite Q8 runtime'}));
+ expect(onSetupRuntime).toHaveBeenCalledWith('gguf');
+});
