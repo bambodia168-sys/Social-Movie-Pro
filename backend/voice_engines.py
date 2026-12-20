@@ -34,7 +34,8 @@ def voice_seed(key):
 
 def voice_prompt(text, key):
     preset = VOICES[key]
-    return f"(A natural Khmer-speaking {preset['label'].lower()}, clear expressive dialogue) {text}"
+    role = preset["label"].lower()
+    return f"(Native Cambodian Khmer, {role} voice, natural conversational acting, warm realistic timbre, clear pronunciation, expressive but restrained emotion, natural pauses, no narration or singing){text.strip()}"
 
 def cache_identity(job, key, text):
     engine = job.get("tts_engine") or "edge"
@@ -43,7 +44,7 @@ def cache_identity(job, key, text):
         data = [text, VOICES[key]]
     else:
         path = installed(engine)
-        data = ["neural-v1", engine, path, job.get("device","auto"), key, voice_prompt(text,key), voice_seed(key)]
+        data = ["neural-v2-natural", engine, path, job.get("device","auto"), key, voice_prompt(text,key), voice_seed(key)]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 def preflight(job, needs_transcription=True):

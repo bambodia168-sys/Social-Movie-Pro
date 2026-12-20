@@ -21,7 +21,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.9")
+app = FastAPI(title="Social Movie Pro", version="0.3.10")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -71,7 +71,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.9"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.10"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -256,6 +256,38 @@ def jobs(project_id: str | None = None, authorization: str | None = Header(None)
         else:
             rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 2000")
         return [dict(row) for row in rows]
+
+class NeuralRedub(BaseModel):
+    consent: bool = False
+
+@app.post("/jobs/{job_id}/neural-redub")
+async def neural_redub(job_id: str, payload: NeuralRedub, authorization: str | None=Header(None)):
+    """Create a separate editable take, preserving the finished video and dialogue."""
+    auth(authorization)
+    if not payload.consent: raise HTTPException(400, "Confirm media and model permissions first")
+    if active or queue_state["worker"] is not None or models_busy():
+        raise HTTPException(409, "Wait for active processing")
+    with connection() as db:
+        row=db.execute("SELECT * FROM jobs WHERE id=? AND status='completed'",(job_id,)).fetchone()
+        if not row: raise HTTPException(409,"Select a completed episode")
+        lines=db.execute("SELECT * FROM segments WHERE job_id=? ORDER BY start",(job_id,)).fetchall()
+        if not lines: raise HTTPException(409,"No saved dialogue to reuse")
+        original=dict(row)
+        if not original.get("output_path") or not Path(original["source_path"]).is_file():
+            raise HTTPException(409,"Original source is unavailable")
+        try: preflight(dict(original,tts_engine="voxcpm"),False)
+        except (RuntimeError,ValueError,OSError) as exc: raise HTTPException(409,str(exc)) from exc
+        jid=str(uuid.uuid4())
+        out=Path(original["output_path"])
+        destination=out.with_name(out.stem+"_VoxCPM2_"+jid[:8]+out.suffix)
+        for key in ("created_at","updated_at"): original.pop(key,None)
+        original.update(id=jid,output_path=str(destination),status="pending",stage="pending",progress=0,
+                        error=None,tts_engine="voxcpm",consent=1)
+        db.execute("INSERT INTO jobs ("+",".join(original)+") VALUES ("+",".join("?" for _ in original)+")",tuple(original.values()))
+        for line in lines:
+            record=dict(line,id=str(uuid.uuid4()),job_id=jid,timing_warning=None)
+            db.execute("INSERT INTO segments ("+",".join(record)+") VALUES ("+",".join("?" for _ in record)+")",tuple(record.values()))
+    return {"job_id":jid,"output_path":str(destination)}
 
 @app.get("/subtitles/{job_id}")
 def subtitles(job_id: str, authorization: str | None = Header(None)):
@@ -611,6 +643,7 @@ class VoicePreview(BaseModel):
     voice: str
     consent: bool=False
     job_id: str | None=None
+    tts_engine: Literal["edge","gguf","voxcpm"] | None=None
 
 @app.post("/voices/preview")
 async def preview_voice(payload: VoicePreview, authorization: str | None=Header(None)):
@@ -624,6 +657,7 @@ async def preview_voice(payload: VoicePreview, authorization: str | None=Header(
             row=db.execute("SELECT tts_engine,device FROM jobs WHERE id=?",(payload.job_id,)).fetchone()
             if not row: raise HTTPException(404,"Episode not found")
             settings=dict(row)
+    if payload.tts_engine: settings={**settings,"tts_engine":payload.tts_engine}
     try: preflight(settings, False)
     except (RuntimeError, ValueError, OSError) as exc: raise HTTPException(409,str(exc)) from exc
     active.add("voice-preview")
@@ -631,7 +665,7 @@ async def preview_voice(payload: VoicePreview, authorization: str | None=Header(
     try:
         async with VoiceSession(settings) as session:
             await session.speak(payload.text,target,payload.voice)
-        return {"audio":"data:audio/wav;base64,"+base64.b64encode(target.read_bytes()).decode()}
+        return {"audio":"data:audio/wav;base64,"+base64.b64encode(target.read_bytes()).decode(),"engine":settings["tts_engine"]}
     except (ValueError,RuntimeError,OSError,asyncio.TimeoutError) as exc:
         raise HTTPException(422,str(exc)[:400] or "Voice preview timed out") from exc
     finally:

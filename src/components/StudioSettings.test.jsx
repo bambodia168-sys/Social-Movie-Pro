@@ -194,3 +194,16 @@ it('provides guarded runtime setup on both platforms',async()=>{
  expect(windows).toContain('Get-Command py');
  expect(windows).toContain('$LASTEXITCODE -ne 0');
 });
+
+it('shows cast labels instead of internal automatic speaker identifiers',()=>{
+ const voices={mother:{id:'06',label:'Mother',khmer:'ម្តាយ'},female:{id:'02',label:'Lead female',khmer:'តួឯកស្រី'}};
+ const rows=[{id:'a',start:0,end:1,khmer:'សួស្តី',chinese:'你好',speaker:'Auto d0afaa6e · Speaker 01',voice:'mother',cast_origin:'auto'},
+ {id:'b',start:1,end:2,khmer:'សួស្តី',chinese:'你好',speaker:'Mei',voice:'female',cast_origin:'manual'}];
+ const edit=vi.fn();
+ render(<SubtitleTable rows={rows} voices={voices} onEdit={edit}/>);
+ const names=screen.getAllByRole('textbox',{name:'Character name'});
+ expect(names[0].value).toBe('Mother');
+ expect(names[1].value).toBe('Mei');
+ fireEvent.change(names[0],{target:{value:'Madam Chen'}});
+ expect(edit).toHaveBeenCalledWith('a',{speaker:'Madam Chen'});
+});

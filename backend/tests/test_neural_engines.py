@@ -79,6 +79,7 @@ def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
         "  print('startup log')\n"
         " def generate(self,**kw):\n"
         "  assert 'សួស្តី' in kw['text']\n"
+        "  assert kw['cfg_value']==2.0 and kw['inference_timesteps']==20\n"
         "  print('inference log')\n"
         "  return [0]*4800\n",encoding="utf-8")
     (tmp_path/"soundfile.py").write_text(
@@ -97,3 +98,54 @@ def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
             assert proc.returncode is not None
         asyncio.run(go())
     assert v.duration(tmp_path/"a.wav")>0 and v.duration(tmp_path/"b.wav")>0
+
+
+def test_neural_redub_preserves_completed_episode_and_manual_cast(tmp_path):
+    source=tmp_path/"source.mp4"
+    source.write_bytes(b"original")
+    output=tmp_path/"original_KH.mp4"
+    output.write_bytes(b"finished export")
+    with patch.object(database,"DATABASE",tmp_path/"studio.db"),patch.object(server,"preflight") as check:
+        database.init()
+        with database.connection() as db:
+            db.execute("INSERT INTO projects(id,name,source_dir,output_dir) VALUES ('p','P','',?)",(str(tmp_path),))
+            db.execute("INSERT INTO jobs(id,project_id,source_path,output_path,status,stage,progress,tts_engine) VALUES ('old','p',?,?,'completed','completed',1,'edge')",(str(source),str(output)))
+            db.execute("INSERT INTO segments(id,job_id,start,end,khmer,chinese,speaker,voice,approved,cast_origin) VALUES ('line','old',0,1,'សួស្តី','你好','Mother','mother',1,'manual')")
+        result=asyncio.run(server.neural_redub("old",server.NeuralRedub(consent=True),AUTH))
+        check.assert_called_once()
+        assert check.call_args.args[0]["tts_engine"]=="voxcpm"
+        assert result["output_path"]!=str(output)
+        assert output.read_bytes()==b"finished export"
+        with database.connection() as db:
+            old=db.execute("SELECT * FROM jobs WHERE id='old'").fetchone()
+            new=db.execute("SELECT * FROM jobs WHERE id=?",(result["job_id"],)).fetchone()
+            line=db.execute("SELECT * FROM segments WHERE job_id=?",(result["job_id"],)).fetchone()
+            assert old["status"]=="completed" and old["tts_engine"]=="edge"
+            assert new["status"]=="pending" and new["tts_engine"]=="voxcpm"
+            assert line["id"]!="line" and line["speaker"]=="Mother" and line["voice"]=="mother" and line["approved"]==1
+
+
+def test_neural_prompt_does_not_invent_character_identity():
+    assert v.voice_prompt("សួស្តី","mother").endswith("សួស្តី")
+    assert "mother voice" in v.voice_prompt("សួស្តី","mother")
+    assert v.voice_prompt("សួស្តី","mother")!=v.voice_prompt("សួស្តី","father")
+
+
+def test_preview_engine_override_is_explicit_and_does_not_change_job(tmp_path):
+    used=[]
+    class FakeSession:
+        def __init__(self,settings): used.append(settings["tts_engine"])
+        async def __aenter__(self): return self
+        async def __aexit__(self,*args): pass
+        async def speak(self,text,target,key): target.write_bytes(b"fake audio")
+    (tmp_path/"previews").mkdir()
+    with patch.object(database,"DATABASE",tmp_path/"studio.db"),patch.object(server,"ROOT",tmp_path),patch.object(server,"preflight"),patch.object(server,"VoiceSession",FakeSession):
+        database.init()
+        with database.connection() as db:
+            db.execute("INSERT INTO projects(id,name,source_dir,output_dir) VALUES ('p','P','','')")
+            db.execute("INSERT INTO jobs(id,project_id,source_path,tts_engine) VALUES ('old','p','source.mp4','edge')")
+        req=server.VoicePreview(text="សួស្តី",voice="female",consent=True,job_id="old",tts_engine="voxcpm")
+        result=asyncio.run(server.preview_voice(req,AUTH))
+        assert result["engine"]=="voxcpm" and used==["voxcpm"]
+        with database.connection() as db:
+            assert db.execute("SELECT tts_engine FROM jobs WHERE id='old'").fetchone()[0]=="edge"

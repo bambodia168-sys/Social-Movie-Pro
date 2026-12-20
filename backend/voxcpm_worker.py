@@ -17,7 +17,7 @@ def main():
                                  optimize=False,device=sys.argv[2])
                 import soundfile as sf
                 audio=model.generate(text=req["text"],seed=req["seed"],normalize=False,
-                                     denoise=False,inference_timesteps=10)
+                                     denoise=False,cfg_value=2.0,inference_timesteps=20)
                 sf.write(req["output"],audio,model.tts_model.sample_rate)
             response={"ok":True}
         except Exception as exc:
