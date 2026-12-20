@@ -21,7 +21,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.15")
+app = FastAPI(title="Social Movie Pro", version="0.3.16")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -71,7 +71,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.15"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.16"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -575,7 +575,7 @@ class RenderSettings(BaseModel):
     wm_opacity: float = Field(default=1,ge=0,le=1)
     subtitle_mode: str = "khmer"
     ducking: bool=False
-    export_quality: Literal["source","high","standard","compact"]="source"
+    export_quality: Literal["source","high","standard","compact","mobile"]="source"
     audio_bitrate: Literal[128,192,256,320]=192
     voxcpm_steps: Literal[10,20] | None=None
 

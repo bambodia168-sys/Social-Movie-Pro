@@ -1,4 +1,6 @@
 export const kh = {
+'Return to workspace':'ត្រឡប់ទៅកន្លែងធ្វើការ','Processing':'ដំណើរការ','Permissions':'សិទ្ធិ','AI and performance':'AI និងប្រសិទ្ធភាព','System':'ប្រព័ន្ធ','Source · original resolution':'ដើម · គុណភាពបង្ហាញដើម','High quality':'គុណភាពខ្ពស់','Compact · original resolution':'ទំហំតូច · គុណភាពបង្ហាញដើម','Mobile · smaller 1280px':'ទូរសព្ទ · ទំហំតូច 1280px','Limits the longest edge to 1280 px without enlarging smaller videos. Audio defaults to 128 kbps.':'កំណត់ជ្រុងវែងបំផុតត្រឹម 1280 px ដោយមិនពង្រីកវីដេអូតូច។ អត្រាប៊ីតសំឡេងលំនាំដើម 128 kbps។',
+
 'Adjust the flagged timestamps to fit the displayed source video duration, then save and retry.':'កែតម្រូវពេលវេលានៃឃ្លាដែលបានសម្គាល់ឱ្យស្ថិតក្នុងរយៈពេលវីដេអូដើម រួចរក្សាទុក និងសាកល្បងម្ដងទៀត។',
 'Automatic voice casting':'ការជ្រើសរើសសំឡេងដោយស្វ័យប្រវត្តិ','Detect & assign voices':'រកឃើញ និងកំណត់សំឡេង','automatic lines':'ឃ្លាដែលបានកំណត់ស្វ័យប្រវត្តិ','need voice review':'ត្រូវពិនិត្យសំឡេង','Review voice':'ពិនិត្យសំឡេង','Suggested voice':'សំឡេងដែលបានណែនាំ','Manual voice':'សំឡេងដែលបានកំណត់ដោយដៃ','Acoustic voice suggestions are episode-local; age, gender and family roles are not verified. Manual edits and approvals are protected.':'ការណែនាំសំឡេងផ្អែកលើសូរសព្ទក្នុងភាគនីមួយៗ។ អាយុ ភេទ និងតួនាទីគ្រួសារមិនត្រូវបានផ្ទៀងផ្ទាត់ទេ។ ការកែដោយដៃ និងការអនុម័តត្រូវបានរក្សាទុក។',
 

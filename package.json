@@ -1,6 +1,6 @@
 {
   "name": "social-movie-pro",
-  "version": "0.3.15",
+  "version": "0.3.16",
   "description": "Desktop Chinese-to-Khmer dubbing studio with persistent batch episode processing",
   "author": {
     "name": "Samith Ton",
@@ -18,14 +18,12 @@
     "test": "vitest run src/components && node --test scripts/*.test.cjs scripts/*.test.mjs",
     "lint": "eslint src"
   },
-  "dependencies": {
+  "devDependencies": {
     "@vitejs/plugin-react": "^4.4.1",
     "lucide-react": "^0.468.0",
     "plyr": "3.8.5",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
-  },
-  "devDependencies": {
+    "react-dom": "^18.3.1",
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.1.0",
     "autoprefixer": "^10.4.20",
@@ -103,6 +101,7 @@
       "hardenedRuntime": true,
       "icon": "assets/icon.icns"
     },
-    "afterPack": "scripts/sign-macos-adhoc.cjs"
+    "afterPack": "scripts/sign-macos-adhoc.cjs",
+    "compression": "maximum"
   }
 }

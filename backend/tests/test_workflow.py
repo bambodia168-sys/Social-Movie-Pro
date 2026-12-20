@@ -55,6 +55,22 @@ class TestWorkflow(unittest.TestCase):
             with patch("pipeline.video_encoding_options", return_value=["-c:v","mpeg4","-q:v","3","-pix_fmt","yuv420p"]):
                 render(source,wav,output,logo,.7,.5,.5,.2,srt)
             self.assertIn("subtitle",{v["codec_type"] for v in probe(output)["streams"]})
+    def test_mobile_export_keeps_orientation_duration_and_tracks(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d); wav=d/"voice.wav"; logo=d/"logo.png"; srt=d/"khmer.srt"
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","sine=f=880:d=1",str(wav)],check=True)
+            run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=red:s=32x32","-frames:v","1","-threads","1",str(logo)],check=True)
+            srt.write_text("1\n00:00:00,000 --> 00:00:00,900\nសួស្តី\n",encoding="utf-8")
+            for dims, expected, watermark in [("810x1440",(720,1280),None),("1440x810",(1280,720),logo),("320x180",(320,180),None)]:
+                with self.subTest(dims=dims):
+                    source=d/(dims+".mp4"); output=d/(dims+"-mobile.mp4")
+                    run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"color=c=blue:s={dims}:r=10:d=1","-c:v","mpeg4",str(source)],check=True)
+                    render(source,wav,output,watermark=watermark,subtitles=srt,quality="mobile",audio_bitrate=128)
+                    streams=probe(output)["streams"]
+                    video=next(x for x in streams if x["codec_type"]=="video")
+                    self.assertEqual((video["width"],video["height"]),expected)
+                    self.assertEqual({x["codec_type"] for x in streams},{"video","audio","subtitle"})
+                    validate_output(source,output,probe)
     def test_ducking(self):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); bg=d/"bg.wav"; clip=d/"clip.wav"; out=d/"out.wav"

@@ -102,8 +102,8 @@ def video_encoding_options(source_codec, watermark, encoders, quality="source"):
     if quality=="source" and not watermark and source_codec in {"h264", "hevc", "mpeg4", "av1"}:
         return ["-c:v", "copy"]
     if "libx264" in encoders:
-        return ["-c:v", "libx264", "-crf", {"source":"20","high":"17","standard":"23","compact":"28"}[quality], "-preset", "medium", "-pix_fmt", "yuv420p"]
-    return ["-c:v", "mpeg4", "-q:v", {"source":"3","high":"2","standard":"4","compact":"7"}[quality], "-pix_fmt", "yuv420p"]
+        return ["-c:v", "libx264", "-crf", {"source":"20","high":"17","standard":"23","compact":"28","mobile":"28"}[quality], "-preset", "medium", "-pix_fmt", "yuv420p"]
+    return ["-c:v", "mpeg4", "-q:v", {"source":"3","high":"2","standard":"4","compact":"7","mobile":"7"}[quality], "-pix_fmt", "yuv420p"]
 
 def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, scale=.15, subtitles=None, quality="source", audio_bitrate=192):
     output = Path(output)
@@ -115,6 +115,7 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
     video_stream = next(s for s in streams if s["codec_type"] == "video")
     encoders = run([FFMPEG, "-hide_banner", "-encoders"]).stdout
     encoding = video_encoding_options(video_stream.get("codec_name"), watermark, encoders, quality)
+    mobile_filter = "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" if quality == "mobile" else None
     if watermark:
         if not 0 <= opacity <= 1:
             raise ValueError("Opacity must be between 0 and 1")
@@ -123,11 +124,11 @@ def render(video, mix_audio, output, watermark=None, opacity=1.0, x=.95, y=.05, 
         if not (0 <= x <= 1 and 0 <= y <= 1 and .01 <= scale <= 1): raise ValueError("Invalid watermark geometry")
         width=video_stream["width"]
         pixels=max(2, round(width*scale))
-        graph = f"[2:v]scale={pixels}:-1,format=rgba,colorchannelmixer=aa={opacity}[wm];[0:v][wm]overlay=(W-w)*{x}:(H-h)*{y}[v]"
+        graph = f"[2:v]scale={pixels}:-1,format=rgba,colorchannelmixer=aa={opacity}[wm];[0:v][wm]overlay=(W-w)*{x}:(H-h)*{y}"+(","+mobile_filter if mobile_filter else "")+"[v]"
         args += ["-filter_complex", graph, "-map", "[v]", "-map", "1:a"] + encoding
     else:
         if subtitles: args += ["-i",str(subtitles)]
-        args += ["-map", "0:v:0", "-map", "1:a:0"] + encoding
+        args += ["-map", "0:v:0", "-map", "1:a:0"] + (["-vf", mobile_filter] if mobile_filter else []) + encoding
     if subtitles: args += ["-map",f"{3 if watermark else 2}:s:0","-c:s","mov_text","-metadata:s:s:0","language=khm","-disposition:s:0","default"]
     args += ["-c:a", "aac", "-metadata:s:a:0","language=khm","-b:a", f"{audio_bitrate}k", "-af", "apad", "-t", str(duration(video)), "-movflags", "+faststart", str(temporary)]
     try:

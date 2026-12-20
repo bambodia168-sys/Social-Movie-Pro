@@ -60,15 +60,14 @@ describe('studio settings',()=>{
  it('opens both native import pickers without consent and never redirects to Settings',async()=>{
   render(<App/>);
   await screen.findByText('Backend connected');
-  const dialog=document.querySelector('dialog');
-  expect(dialog.open).toBe(false);
+  expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'Import video'}));
   await waitFor(()=>expect(window.studio.invoke).toHaveBeenCalledWith('select-video'));
   await waitFor(()=>expect(screen.getByRole('button',{name:'Import folder'}).disabled).toBe(false));
-  expect(dialog.open).toBe(false);
+  expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'Import folder'}));
   await waitFor(()=>expect(window.studio.invoke).toHaveBeenCalledWith('select-folder'));
-  expect(dialog.open).toBe(false);
+  expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
   expect(request).not.toHaveBeenCalledWith('/batch/import',expect.anything());
  });
  it('imports a selected video with consent false',async()=>{
@@ -79,20 +78,25 @@ describe('studio settings',()=>{
   await screen.findByText('Backend connected');
   fireEvent.click(screen.getByRole('button',{name:'Import video'}));
   await waitFor(()=>expect(request).toHaveBeenCalledWith('/batch/import',{method:'POST',body:JSON.stringify({name:'video.mp4',files:['/video.mp4'],output_folder:'/out',mode:'review',consent:false})}));
-  expect(document.querySelector('dialog').open).toBe(false);
+  expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
  });
  it('opens from settings and model permissions, then dismisses without changing consent',async()=>{
   render(<App/>);
   await screen.findByText('Backend connected');
-  const dialog=document.querySelector('dialog');
   fireEvent.click(screen.getByRole('button',{name:'Studio settings'}));
-  expect(dialog.open).toBe(true);
-  fireEvent.click(screen.getByRole('button',{name:'Close settings'}));
-  expect(dialog.open).toBe(false);
+  expect(screen.getByRole('region',{name:'Studio settings'})).toBeTruthy();
+  expect(document.querySelector('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Return to workspace'}));
+  expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'Model Manager'}));
   fireEvent.click(screen.getByRole('button',{name:'Settings',exact:true}));
-  expect(dialog.open).toBe(true);
+  expect(screen.getByRole('region',{name:'Studio settings'})).toBeTruthy();
+  expect(document.querySelector('dialog')).toBeNull();
   expect(screen.getByRole('checkbox',{name:'AI model and media permissions'}).checked).toBe(false);
+  expect(screen.getByRole('button',{name:'Studio settings'}).getAttribute('aria-current')).toBe('page');
+  fireEvent.click(screen.getByRole('button',{name:'Return to workspace'}));
+  expect(screen.getByRole('button',{name:'Model Manager'}).getAttribute('aria-current')).toBe('page');
+  expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
  });
 });
 
@@ -244,7 +248,7 @@ it('restores explicitly saved permissions after relaunch or renderer storage res
  localStorage.clear();
  render(<App/>);
  await screen.findByText('Backend connected');
- expect(document.querySelector('dialog').open).toBe(false);
+ expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'Studio settings'}));
  await waitFor(()=>expect(screen.getByRole('checkbox',{name:'AI model and media permissions'}).checked).toBe(true));
  fireEvent.click(screen.getByRole('checkbox',{name:'AI model and media permissions'}));
@@ -278,7 +282,7 @@ it('repairs consent stored locally by the older broken desktop bridge',async()=>
  render(<App/>);
  await screen.findByText('Backend connected');
  await waitFor(()=>expect(saved).toBe(true));
- expect(document.querySelector('dialog').open).toBe(false);
+ expect(screen.queryByRole('region',{name:'Studio settings'})).toBeNull();
 });
 
 it('clearly distinguishes detected Full from optional missing Lite runtime',async()=>{
@@ -290,4 +294,16 @@ it('clearly distinguishes detected Full from optional missing Lite runtime',asyn
  expect(screen.getByText(/this does not affect Full/)).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'Set up Lite Q8 runtime'}));
  expect(onSetupRuntime).toHaveBeenCalledWith('gguf');
+});
+
+
+it('saves the smaller mobile export preset with 128 kbps audio',async()=>{
+ const onRefresh=vi.fn(async()=>{});
+ request.mockImplementation(async path=>path==='/projects/p/cast'?[]:{});
+ render(<CastRenderPanel job={{id:'j',project_id:'p',status:'pending'}} voices={{}} onRefresh={onRefresh} onError={vi.fn()} onWatermark={vi.fn()}/>);
+ fireEvent.change(screen.getByLabelText('Video quality'),{target:{value:'mobile'}});
+ expect(screen.getByLabelText('Audio bitrate').value).toBe('128');
+ fireEvent.click(screen.getByRole('button',{name:'Save render settings'}));
+ await waitFor(()=>expect(request).toHaveBeenCalledWith('/jobs/j/settings',expect.objectContaining({body:expect.stringContaining('"export_quality":"mobile"')})));
+ expect(JSON.parse(request.mock.calls.find(([path])=>path==='/jobs/j/settings')[1].body).audio_bitrate).toBe(128);
 });
