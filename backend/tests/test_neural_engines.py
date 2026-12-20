@@ -69,7 +69,8 @@ def test_gguf_cli_passes_khmer_and_seed_and_normalizes(tmp_path):
         assert "--seed" in calls[0] and all(any(f in arg for arg in calls[0]) for f in v.GGUF_FILES)
         assert not (tmp_path/"line.neural.wav").exists()
 
-def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
+@pytest.mark.parametrize("legacy",[False,True])
+def test_full_worker_protocol_reuses_process_and_releases(tmp_path,legacy):
     import shutil, venv, subprocess
     shutil.copyfile(Path(v.__file__).with_name("voxcpm_worker.py"),tmp_path/"voxcpm_worker.py")
     # A frozen bundle may carry partial modules next to the worker: those
@@ -83,6 +84,13 @@ def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
     (site/"torchgen").mkdir()
     (site/"torchgen"/"__init__.py").write_text("",encoding="utf-8")
     (site/"torchgen"/"native_aot_decl.py").write_text("RUNTIME = True",encoding="utf-8")
+    # Model the upstream 2.0.3 forwarding wrapper, plus the modern API.
+    signature = ("text, normalize, denoise, cfg_value, inference_timesteps"
+                 if legacy else "text, normalize, denoise, cfg_value, inference_timesteps, seed")
+    seed_check = ("  import torch, numpy; assert torch.last_seed==numpy.random.last_seed and torch.last_seed is not None\n"
+                  if legacy else "  assert isinstance(seed,int)\n")
+    (site/"torch.py").write_text("last_seed=None\ndef manual_seed(seed):\n global last_seed; last_seed=seed\n",encoding="utf-8")
+    (site/"numpy.py").write_text("class Random:\n last_seed=None\n def seed(self,value): self.last_seed=value\nrandom=Random()\n",encoding="utf-8")
     (site/"voxcpm.py").write_text(
         "from torchgen.native_aot_decl import RUNTIME\n"
         "assert RUNTIME\n"
@@ -90,9 +98,11 @@ def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
         " def __init__(self, **kw):\n"
         "  self.tts_model=type('M',(),{'sample_rate':48000})()\n"
         "  print('startup log')\n"
-        " def generate(self,**kw):\n"
-        "  assert 'សួស្តី' in kw['text']\n"
-        "  assert kw['cfg_value']==2.0 and kw['inference_timesteps']==20\n"
+        " def generate(self,*args,**kw): return self._generate(*args,**kw)\n"
+        f" def _generate(self,{signature}):\n"
+        "  assert 'សួស្តី' in text\n"
+        "  assert cfg_value==2.0 and inference_timesteps==20\n"
+        +seed_check+
         "  print('inference log')\n"
         "  return [0]*4800\n",encoding="utf-8")
     (site/"soundfile.py").write_text(
