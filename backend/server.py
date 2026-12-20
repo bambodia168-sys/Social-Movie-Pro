@@ -21,7 +21,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.13")
+app = FastAPI(title="Social Movie Pro", version="0.3.14")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -66,12 +66,12 @@ def startup():
     init()
     # Repair legacy stale translation warnings after upgrading without changing timing flags.
     with connection() as db:
-        for job in db.execute("SELECT DISTINCT j.id FROM jobs j JOIN segments s ON s.job_id=j.id WHERE j.status NOT IN ('running','completed') AND (s.timing_warning IS NOT NULL OR j.stage='timing_review')").fetchall():
+        for job in db.execute("SELECT DISTINCT j.id FROM jobs j JOIN segments s ON s.job_id=j.id WHERE j.status NOT IN ('running','completed','cancelled') AND (s.timing_warning IS NOT NULL OR j.stage='timing_review')").fetchall():
             reconcile_review(db, job["id"])
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.13"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.14"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -143,6 +143,36 @@ async def save_ai_settings(payload: AISettings, project_id: str | None=None, aut
             updated=db.execute("UPDATE jobs SET tts_engine=?,whisper_size=?,device=?,auto_timing=? WHERE project_id=? AND status NOT IN ('running','completed','cancelled')",
                 (data["tts_engine"],data["whisper_size"],data["device"],int(data["auto_timing"]),project_id)).rowcount
     return {"settings":data,"updated":updated}
+
+class Permissions(BaseModel):
+    accepted: bool
+
+@app.get("/preferences/permissions")
+def get_permissions(authorization: str | None=Header(None)):
+    auth(authorization)
+    with connection() as db:
+        row=db.execute("SELECT value FROM preferences WHERE key='media_ai_permissions_v1'").fetchone()
+    return {"accepted": row["value"]=="true" if row else None}
+
+@app.put("/preferences/permissions")
+def save_permissions(payload: Permissions, authorization: str | None=Header(None)):
+    auth(authorization)
+    with connection() as db:
+        db.execute("INSERT INTO preferences(key,value) VALUES ('media_ai_permissions_v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                   ("true" if payload.accepted else "false",))
+    return {"accepted":payload.accepted}
+
+class DeliveryStyle(BaseModel):
+    voice_style: Literal["conversational","strong","weak","news","storytelling","movie","announcement","broadcaster","calm","excited","serious","sad"]
+
+@app.patch("/jobs/{job_id}/voice-style")
+def set_voice_style(job_id: str, payload: DeliveryStyle, authorization: str | None=Header(None)):
+    auth(authorization)
+    if active or queue_state["worker"] is not None: raise HTTPException(409,"Wait for active processing")
+    with connection() as db:
+        updated=db.execute("UPDATE jobs SET voice_style=? WHERE id=? AND status NOT IN ('running','completed','cancelled')",(payload.voice_style,job_id))
+        if not updated.rowcount: raise HTTPException(409,"Select an editable episode or create a new take")
+    return payload.model_dump()
 
 @app.get("/system")
 def system_info(authorization: str | None=Header(None)):
@@ -259,6 +289,7 @@ def jobs(project_id: str | None = None, authorization: str | None = Header(None)
 
 class NeuralRedub(BaseModel):
     consent: bool = False
+    voice_style: Literal["conversational","strong","weak","news","storytelling","movie","announcement","broadcaster","calm","excited","serious","sad"] | None = None
 
 @app.post("/jobs/{job_id}/neural-redub")
 async def neural_redub(job_id: str, payload: NeuralRedub, authorization: str | None=Header(None)):
@@ -283,6 +314,7 @@ async def neural_redub(job_id: str, payload: NeuralRedub, authorization: str | N
         for key in ("created_at","updated_at"): original.pop(key,None)
         original.update(id=jid,output_path=str(destination),status="pending",stage="pending",progress=0,
                         error=None,tts_engine="voxcpm",consent=1)
+        if payload.voice_style: original["voice_style"]=payload.voice_style
         db.execute("INSERT INTO jobs ("+",".join(original)+") VALUES ("+",".join("?" for _ in original)+")",tuple(original.values()))
         for line in lines:
             record=dict(line,id=str(uuid.uuid4()),job_id=jid,timing_warning=None)
@@ -467,6 +499,9 @@ async def queue_loop(project_id=None, eligible_ids=None):
 
 def check_start(db, rows, consent):
     # Validate before changing queue state. Consent is never inferred from import.
+    permission=db.execute("SELECT value FROM preferences WHERE key='media_ai_permissions_v1'").fetchone()
+    if not consent and permission and permission["value"]=="false":
+        raise HTTPException(400,"Confirm AI model and media permissions in Settings before processing.")
     for row in rows:
         if not consent and not row["consent"]:
             raise HTTPException(400, "Confirm AI model and media permissions in Settings before processing.")
@@ -555,7 +590,7 @@ def set_settings(job_id: str, settings: RenderSettings, authorization: str | Non
     fields=settings.model_dump()
     if fields["voxcpm_steps"] is None: fields.pop("voxcpm_steps")
     with connection() as db:
-        cursor=db.execute("UPDATE jobs SET "+", ".join(f"{k}=?" for k in fields)+" WHERE id=? AND status NOT IN ('running','completed')",(*fields.values(),job_id))
+        cursor=db.execute("UPDATE jobs SET "+", ".join(f"{k}=?" for k in fields)+" WHERE id=? AND status NOT IN ('running','completed','cancelled')",(*fields.values(),job_id))
         if not cursor.rowcount: raise HTTPException(404,"Episode not found")
     return fields
 
@@ -606,7 +641,7 @@ def set_cast(project_id: str, entry: CastEntry, authorization: str|None=Header(N
         db.execute("INSERT INTO cast VALUES (?,?,?) ON CONFLICT(project_id,speaker) DO UPDATE SET voice=excluded.voice",(project_id,entry.speaker,entry.voice))
         # Apply only to unapproved segments of inactive jobs; never replace locked approvals.
         db.execute("""UPDATE segments SET voice=?,cast_origin='manual',cast_confidence=NULL,cast_note=NULL WHERE speaker=? AND approved=0 AND job_id IN
-            (SELECT id FROM jobs WHERE project_id=? AND status NOT IN ('running','completed'))""",(entry.voice,entry.speaker,project_id))
+            (SELECT id FROM jobs WHERE project_id=? AND status NOT IN ('running','completed','cancelled'))""",(entry.voice,entry.speaker,project_id))
     return entry.model_dump()
 
 class CharacterLock(BaseModel):
@@ -673,6 +708,7 @@ class VoicePreview(BaseModel):
     consent: bool=False
     job_id: str | None=None
     tts_engine: Literal["edge","gguf","voxcpm"] | None=None
+    voice_style: Literal["conversational","strong","weak","news","storytelling","movie","announcement","broadcaster","calm","excited","serious","sad"] | None=None
 
 @app.post("/voices/preview")
 async def preview_voice(payload: VoicePreview, authorization: str | None=Header(None)):
@@ -686,10 +722,11 @@ async def generate_preview(payload, reserved=False):
     settings=ai_defaults()
     if payload.job_id:
         with connection() as db:
-            row=db.execute("SELECT tts_engine,device,voxcpm_steps FROM jobs WHERE id=?",(payload.job_id,)).fetchone()
+            row=db.execute("SELECT tts_engine,device,voxcpm_steps,voice_style FROM jobs WHERE id=?",(payload.job_id,)).fetchone()
             if not row: raise HTTPException(404,"Episode not found")
             settings=dict(row)
     if payload.tts_engine: settings={**settings,"tts_engine":payload.tts_engine}
+    if payload.voice_style: settings={**settings,"voice_style":payload.voice_style}
     try: preflight(settings, False)
     except (RuntimeError, ValueError, OSError) as exc: raise HTTPException(409,str(exc)) from exc
     active.add("voice-preview")

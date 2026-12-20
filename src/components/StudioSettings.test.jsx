@@ -223,3 +223,43 @@ it('locks the matching displayed character group with the selected preset',async
  fireEvent.click(screen.getByRole('button',{name:'Lock voice for all group lines'}));
  await waitFor(()=>expect(lock).toHaveBeenCalledWith({speaker:rows[0].speaker,name:'Mr A',voice:'male'}));
 });
+
+it('restores explicitly saved permissions after relaunch or renderer storage reset',async()=>{
+ let saved=null;
+ const original=request.getMockImplementation();
+ request.mockImplementation(async(path,options)=>{
+  if(path==='/preferences/permissions'){
+   if(options?.method==='PUT')saved=JSON.parse(options.body).accepted;
+   return {accepted:saved};
+  }
+  return original(path,options);
+ });
+ const first=render(<App/>);
+ await screen.findByText('Backend connected');
+ fireEvent.click(screen.getByRole('button',{name:'Studio settings'}));
+ fireEvent.click(screen.getByRole('checkbox',{name:'AI model and media permissions'}));
+ await waitFor(()=>expect(saved).toBe(true));
+ expect(localStorage.getItem('smp-ai-media-permissions-v1')).toBe('true');
+ first.unmount();
+ localStorage.clear();
+ render(<App/>);
+ await screen.findByText('Backend connected');
+ expect(document.querySelector('dialog').open).toBe(false);
+ fireEvent.click(screen.getByRole('button',{name:'Studio settings'}));
+ await waitFor(()=>expect(screen.getByRole('checkbox',{name:'AI model and media permissions'}).checked).toBe(true));
+ fireEvent.click(screen.getByRole('checkbox',{name:'AI model and media permissions'}));
+ await waitFor(()=>expect(saved).toBe(false));
+ expect(localStorage.getItem('smp-ai-media-permissions-v1')).toBe('false');
+});
+
+it('previews selected delivery style without opening settings and applies it to the episode',async()=>{
+ request.mockImplementation(async(path)=>path==='/projects/p/cast'?[]:path==='/voices/preview/start'?{id:'test'}:path==='/voices/preview/status/test'?{status:'completed',audio:'data:audio/wav;base64,ABCD',engine:'voxcpm'}:{});
+ const onSettings=vi.fn(),onRefresh=vi.fn(async()=>{});
+ render(<CastRenderPanel job={{id:'j',project_id:'p',status:'pending',tts_engine:'voxcpm'}} voices={{female:{id:'02',label:'Lead female',khmer:'ស្រី'}}} consent onSettings={onSettings} onRefresh={onRefresh} onError={vi.fn()} onWatermark={vi.fn()}/>);
+ fireEvent.change(screen.getByLabelText('Voice delivery style'),{target:{value:'movie'}});
+ fireEvent.click(screen.getByRole('button',{name:'Apply delivery style to episode'}));
+ await waitFor(()=>expect(request).toHaveBeenCalledWith('/jobs/j/voice-style',{method:'PATCH',body:JSON.stringify({voice_style:'movie'})}));
+ fireEvent.click(screen.getByRole('button',{name:'Preview voice'}));
+ await waitFor(()=>expect(request).toHaveBeenCalledWith('/voices/preview/start',expect.objectContaining({body:expect.stringContaining('"voice_style":"movie"')})));
+ expect(onSettings).not.toHaveBeenCalled();
+});

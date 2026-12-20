@@ -26,22 +26,22 @@ export default function StudioSettings({open,requestedEngine,onClose,mode,setMod
  return <dialog ref={ref} className="studio-settings" onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===ref.current)onClose()}} aria-labelledby="studio-settings-title">
   <div className="settings-content">
    <header className="settings-heading"><div className="flex items-center gap-3"><Settings2 size={21} className="text-indigo-300"/><h2 id="studio-settings-title" className="text-lg font-semibold">{t('Studio settings')}</h2></div><button type="button" className="icon-button" onClick={onClose} aria-label={t('Close settings')}><X size={20}/></button></header>
-   <section className="settings-section">
+   <div className="settings-layout"><nav aria-label="Settings sections" className="settings-nav">{[["general","Processing"],["permissions","Permissions"],["output","Output folder"],...(system?.ai_settings?[["ai","AI and performance"]]:[]),...(system?[["system","System"]]:[]),["preview","Preview and workspace"]].map(([key,label])=><button type="button" key={key} onClick={()=>ref.current?.querySelector("#settings-"+key)?.scrollIntoView?.({block:"start",behavior:"smooth"})}>{label}</button>)}</nav><div className="settings-body"><section className="settings-section" id="settings-general">
     <label htmlFor="processing-mode" className="text-sm font-medium">{t('Processing mode')}</label>
     <select id="processing-mode" className="field mt-2" value={mode} disabled={importing} onChange={e=>setMode(e.target.value)}>
      <option value="review">{t('Translate then review')}</option><option value="auto">{t('Automatic (default voice)')}</option>
     </select>
    </section>
-   <section className="settings-section">
+   <section className="settings-section" id="settings-permissions">
     <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck size={16}/>{t('AI model and media permissions')}</h3>
-    <label className="flex items-start gap-3 text-sm text-slate-300 mt-3 leading-relaxed"><input type="checkbox" aria-label="AI model and media permissions" className="mt-1 accent-indigo-500 shrink-0" checked={consent} disabled={importing} onChange={e=>setConsent(e.target.checked)}/>{t('I understand that NLLB is for noncommercial use, model weights may download, and Edge TTS sends Khmer dialogue to an online provider. I have permission to process this media.')}</label>
+    <label className="flex items-start gap-3 text-sm text-slate-300 mt-3 leading-relaxed"><input type="checkbox" aria-label="AI model and media permissions" className="mt-1 accent-indigo-500 shrink-0" checked={consent} disabled={importing} onChange={e=>setConsent(e.target.checked)}/>{t('I understand that NLLB is for noncommercial use, model weights may download, and Edge TTS sends Khmer dialogue to an online provider. I have permission to process this media.')}</label><p className="permission-state" role="status">{consent?"Accepted · remembered on this device. Uncheck to withdraw for future actions.":"Not accepted · confirm once to enable AI processing."}</p>
    </section>
-   <section className="settings-section">
+   <section className="settings-section" id="settings-output">
     <h3 className="flex items-center gap-2 text-sm font-medium"><FolderOpen size={16}/>{t('Output folder')}</h3>
     <p className="text-xs text-slate-400 break-all my-3">{outputFolder||defaultOutput||t('Default project folder')}</p>
     <div className="flex flex-wrap gap-2"><button className="secondary text-sm" disabled={importing} onClick={chooseOutput}>{t('Change output folder')}</button>{outputFolder&&<button className="secondary text-sm" disabled={importing} onClick={resetOutput}>{t('Use default')}</button>}</div>
    </section>
-   {system?.ai_settings&&<section className="settings-section">
+   {system?.ai_settings&&<section className="settings-section" id="settings-ai">
     <h3 className="text-sm font-medium">{t('AI engine and performance')}</h3>{system.recommended_profile&&<p className="text-xs text-slate-400 mt-2">{t('Suggested starting profile')}: {system.recommended_profile==='lite'?t('Lite — low memory'):t('Standard')}</p>}
     <label className="block text-xs mt-3">{t('Performance profile')}<select className="field mt-1" value={ai.profile} disabled={aiBusy||saving} onChange={e=>setAI({...ai,profile:e.target.value,...profiles[e.target.value]})}>
      <option value="standard">{t('Standard')}</option><option value="lite">{t('Lite — low memory')}</option><option value="balanced">{t('Balanced — experimental GGUF')}</option><option value="professional">{t('Professional — local neural')}</option>
@@ -61,13 +61,13 @@ export default function StudioSettings({open,requestedEngine,onClose,mode,setMod
     <div className="flex flex-wrap gap-2 mt-3"><button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(false)}>{t('Save defaults for new imports')}</button>{project&&<button className="secondary text-sm" disabled={aiBusy||saving||importing} onClick={()=>saveAI(true)}>{t('Apply to unfinished episodes in selected project')}</button>}</div>
     {feedback&&<p className="text-xs mt-2" role="status">{feedback}</p>}
    </section>}
-   {system&&<section className="settings-section"><h3 className="text-sm font-medium">{t('System performance')}</h3><p className="text-xs text-slate-400 mt-2 leading-relaxed">{system.platform} · {system.architecture} · {system.cpu_threads} CPU · {(system.free_disk_bytes/1e9).toFixed(1)} GB free {system.ram_bytes>0&&<> · {(system.ram_available_bytes/2**30).toFixed(1)}/{(system.ram_bytes/2**30).toFixed(1)} GiB RAM free · {system.cpu_percent}% CPU</>} {Object.entries(system.stage_devices||{}).map(([stage,d])=>' · '+stage+': '+d.toUpperCase())}</p></section>}
-   <section className="settings-section"><h3 className="font-medium text-sm">{t('Preview and workspace')}</h3>
+   {system&&<section className="settings-section" id="settings-system"><h3 className="text-sm font-medium">{t('System performance')}</h3><p className="text-xs text-slate-400 mt-2 leading-relaxed">{system.platform} · {system.architecture} · {system.cpu_threads} CPU · {(system.free_disk_bytes/1e9).toFixed(1)} GB free {system.ram_bytes>0&&<> · {(system.ram_available_bytes/2**30).toFixed(1)}/{(system.ram_bytes/2**30).toFixed(1)} GiB RAM free · {system.cpu_percent}% CPU</>} {Object.entries(system.stage_devices||{}).map(([stage,d])=>' · '+stage+': '+d.toUpperCase())}</p></section>}
+   <section className="settings-section" id="settings-preview"><h3 className="font-medium text-sm">{t('Preview and workspace')}</h3>
     {[['subtitles','Show subtitles'],['watermark','Show watermark preview'],['timeline','Show editing timeline']].map(([key,label])=><label key={key} className="flex justify-between gap-3 py-2 text-sm"><span>{t(label)}</span><input type="checkbox" checked={preferences[key]!==false} onChange={e=>setPreferences({...preferences,[key]:e.target.checked})}/></label>)}
     <label className="block text-sm mt-2">{t('Subtitle language')}<select className="field mt-1" value={preferences.subtitleLanguage||'khmer'} onChange={e=>setPreferences({...preferences,subtitleLanguage:e.target.value})}><option value="khmer">ខ្មែរ</option><option value="chinese">中文</option></select></label>
     <label className="block text-sm mt-2">{t('Subtitle size')}: {preferences.subtitleSize||16}px<input className="w-full" type="range" min="12" max="24" value={preferences.subtitleSize||16} onChange={e=>setPreferences({...preferences,subtitleSize:+e.target.value})}/></label>
    </section>
-   <footer className="settings-footer"><button className="action" onClick={onClose}>{t('Done')}</button></footer>
+   </div></div><footer className="settings-footer"><button className="action" onClick={onClose}>{t('Done')}</button></footer>
   </div>
  </dialog>
 }

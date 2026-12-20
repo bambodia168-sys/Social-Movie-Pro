@@ -32,7 +32,27 @@ def runtime_status():
 def voice_seed(key):
     return int(hashlib.sha256(key.encode()).hexdigest()[:7], 16)
 
-def voice_prompt(text, key):
+# Delivery is independent of the character identity and reference voice.
+# Edge supports prosody only; neural engines receive descriptive acting directions.
+VOICE_STYLES = {
+    "conversational": ("natural conversational acting, expressive but restrained emotion, natural pauses", 0, 0, 0),
+    "strong": ("confident forceful projection, firm articulation, emphatic but not shouting", 4, -2, 12),
+    "weak": ("soft gentle subdued delivery, quiet controlled intensity, delicate phrasing", -8, 2, -18),
+    "news": ("professional news reading, neutral precise diction, measured broadcast rhythm", -2, 0, 3),
+    "storytelling": ("engaging storytelling, expressive intonation, warm measured narrative pacing", -6, 3, 0),
+    "movie": ("cinematic dialogue acting, emotionally grounded natural dramatic expression, organic timing", 0, 0, 0),
+    "announcement": ("clear public announcement, authoritative projection, deliberate distinct phrasing", -4, -2, 10),
+    "broadcaster": ("polished broadcaster, confident energetic on-air delivery and clear enunciation", 6, 2, 6),
+    "calm": ("calm reassuring voice, relaxed pace, gentle inflection", -10, -2, -6),
+    "excited": ("enthusiastic lively expression, energetic animated cadence", 10, 5, 5),
+    "serious": ("serious restrained delivery, steady deliberate rhythm and focused articulation", -5, -4, 0),
+    "sad": ("soft melancholy emotion, slower introspective phrasing, restrained intensity", -9, -3, -10),
+}
+def delivery_style(job):
+    value=job.get("voice_style","conversational")
+    return value if value in VOICE_STYLES else "conversational"
+
+def voice_prompt(text, key, style="conversational"):
     preset = VOICES[key]
     role = preset["label"].lower()
     gender = "adult male" if "Piseth" in preset["voice"] else "adult female"
@@ -41,19 +61,25 @@ def voice_prompt(text, key):
     elif key in ("grandfather","old_man","grandmother","old_lady"): gender="elderly man" if "Piseth" in preset["voice"] else "elderly woman"
     elif key in ("daughter","son","sister","brother"): gender="male, age unspecified" if "Piseth" in preset["voice"] else "female, age unspecified"
     elif key in ("neutral","crowd"): gender="neutral conversational style"
-    return f"(Native Cambodian Khmer, {role} voice, {gender}, natural conversational acting, warm realistic timbre, clear pronunciation, expressive but restrained emotion, natural pauses, no narration or singing){text.strip()}"
+    if style=="conversational":
+        # Preserve the prior default reference prompt and its cached identity.
+        return f"(Native Cambodian Khmer, {role} voice, {gender}, natural conversational acting, warm realistic timbre, clear pronunciation, expressive but restrained emotion, natural pauses, no narration or singing){text.strip()}"
+    direction=VOICE_STYLES[style][0]
+    return f"(Native Cambodian Khmer, {role} voice, {gender}, {direction}, realistic timbre, clear pronunciation, spoken words only, no singing){text.strip()}"
 
 def synthesis_steps(job):
     return 20 if job.get("voxcpm_steps")==20 else 10
 
 def cache_identity(job, key, text):
     engine = job.get("tts_engine") or "edge"
+    style=delivery_style(job)
     if engine == "edge":
         # Preserve all pre-upgrade Edge TTS voice checkpoints.
         data = [text, VOICES[key]]
+        if style!="conversational": data.append(style)
     else:
         path = installed(engine)
-        data = ["neural-v2-natural" if engine=="gguf" else "neural-v3-reference", engine, path, job.get("device","auto"), key, voice_prompt(text,key), voice_seed(key)]
+        data = ["neural-v2-natural" if engine=="gguf" else "neural-v3-reference", engine, path, job.get("device","auto"), key, voice_prompt(text,key,style), voice_seed(key)]
         if engine=="voxcpm": data.append(synthesis_steps(job))
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
@@ -98,6 +124,7 @@ class VoiceSession:
         self.job=job
         self.engine=job.get("tts_engine","edge")
         self.device=job.get("device","auto")
+        self.style=delivery_style(job)
         self.proc=None
 
     async def __aenter__(self): return self
@@ -118,6 +145,8 @@ class VoiceSession:
     async def speak(self,text,target,key,rate_boost=0):
         if self.engine=="edge":
             from pipeline import speak
+            if self.style!="conversational":
+                return await speak(text,target,key,rate_boost=rate_boost,style=self.style)
             return await speak(text,target,key,rate_boost=rate_boost) if rate_boost else await speak(text,target,key)
         target=Path(target)
         target.parent.mkdir(parents=True,exist_ok=True)
@@ -129,7 +158,7 @@ class VoiceSession:
         try:
             if self.engine=="gguf":
                 # auto uses the installed executable's compiled GPU backend.
-                args=[str(runtime_path("gguf")), "-t", voice_prompt(text,key), "-o", str(raw), "--seed", str(voice_seed(key))]
+                args=[str(runtime_path("gguf")), "-t", voice_prompt(text,key,self.style), "-o", str(raw), "--seed", str(voice_seed(key))]
                 if self.device=="cpu": args.append("--cpu")
                 args.extend(str(Path(model)/f) for f in GGUF_FILES)
                 proc=await spawn_runtime(*args,cwd=str(runtime_path("gguf").parent),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
@@ -146,7 +175,7 @@ class VoiceSession:
                         stderr=asyncio.subprocess.DEVNULL,env=isolated_runtime_env())
                 anchor_id=hashlib.sha256(json.dumps(["reference-v1",model,self.device,key,voice_prompt("",key)]).encode()).hexdigest()
                 anchor=ROOT/"voice-references"/(anchor_id+".wav")
-                req=json.dumps({"text":voice_prompt(text,key),"seed":voice_seed(key),"output":str(raw),
+                req=json.dumps({"text":voice_prompt(text,key,self.style),"seed":voice_seed(key),"output":str(raw),
                     "steps":synthesis_steps(self.job), "reference":str(anchor),
                     "reference_text":voice_prompt("សួស្តី! ថ្ងៃនេះខ្ញុំសប្បាយចិត្តណាស់។ តើអ្នកសុខសប្បាយទេ?",key)},ensure_ascii=False)
                 self.proc.stdin.write((req+"\n").encode("utf-8"))

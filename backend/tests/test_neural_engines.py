@@ -134,7 +134,7 @@ def test_neural_redub_preserves_completed_episode_and_manual_cast(tmp_path):
             db.execute("INSERT INTO projects(id,name,source_dir,output_dir) VALUES ('p','P','',?)",(str(tmp_path),))
             db.execute("INSERT INTO jobs(id,project_id,source_path,output_path,status,stage,progress,tts_engine) VALUES ('old','p',?,?,'completed','completed',1,'edge')",(str(source),str(output)))
             db.execute("INSERT INTO segments(id,job_id,start,end,khmer,chinese,speaker,voice,approved,cast_origin) VALUES ('line','old',0,1,'សួស្តី','你好','Mother','mother',1,'manual')")
-        result=asyncio.run(server.neural_redub("old",server.NeuralRedub(consent=True),AUTH))
+        result=asyncio.run(server.neural_redub("old",server.NeuralRedub(consent=True,voice_style="movie"),AUTH))
         check.assert_called_once()
         assert check.call_args.args[0]["tts_engine"]=="voxcpm"
         assert result["output_path"]!=str(output)
@@ -144,7 +144,7 @@ def test_neural_redub_preserves_completed_episode_and_manual_cast(tmp_path):
             new=db.execute("SELECT * FROM jobs WHERE id=?",(result["job_id"],)).fetchone()
             line=db.execute("SELECT * FROM segments WHERE job_id=?",(result["job_id"],)).fetchone()
             assert old["status"]=="completed" and old["tts_engine"]=="edge"
-            assert new["status"]=="pending" and new["tts_engine"]=="voxcpm"
+            assert new["status"]=="pending" and new["tts_engine"]=="voxcpm" and new["voice_style"]=="movie"
             assert line["id"]!="line" and line["speaker"]=="Mother" and line["voice"]=="mother" and line["approved"]==1
 
 
@@ -157,7 +157,7 @@ def test_neural_prompt_does_not_invent_character_identity():
 def test_preview_engine_override_is_explicit_and_does_not_change_job(tmp_path):
     used=[]
     class FakeSession:
-        def __init__(self,settings): used.append(settings["tts_engine"])
+        def __init__(self,settings): used.append((settings["tts_engine"],settings["voice_style"]))
         async def __aenter__(self): return self
         async def __aexit__(self,*args): pass
         async def speak(self,text,target,key): target.write_bytes(b"fake audio")
@@ -167,9 +167,9 @@ def test_preview_engine_override_is_explicit_and_does_not_change_job(tmp_path):
         with database.connection() as db:
             db.execute("INSERT INTO projects(id,name,source_dir,output_dir) VALUES ('p','P','','')")
             db.execute("INSERT INTO jobs(id,project_id,source_path,tts_engine) VALUES ('old','p','source.mp4','edge')")
-        req=server.VoicePreview(text="សួស្តី",voice="female",consent=True,job_id="old",tts_engine="voxcpm")
+        req=server.VoicePreview(text="សួស្តី",voice="female",consent=True,job_id="old",tts_engine="voxcpm",voice_style="storytelling")
         result=asyncio.run(server.preview_voice(req,AUTH))
-        assert result["engine"]=="voxcpm" and used==["voxcpm"]
+        assert result["engine"]=="voxcpm" and used==[("voxcpm","storytelling")]
         with database.connection() as db:
             assert db.execute("SELECT tts_engine FROM jobs WHERE id='old'").fetchone()[0]=="edge"
 
@@ -193,3 +193,31 @@ def test_background_preview_poll_and_cancel():
             assert "voice-preview" not in server.active
         server.preview_tasks.clear()
     asyncio.run(go())
+
+
+def test_permissions_persist_and_can_be_revoked(tmp_path):
+    with patch.object(database,"DATABASE",tmp_path/"studio.db"):
+        database.init()
+        assert server.get_permissions(AUTH)=={"accepted":None}
+        assert server.save_permissions(server.Permissions(accepted=True),AUTH)=={"accepted":True}
+        database.init()
+        assert server.get_permissions(AUTH)=={"accepted":True}
+        server.save_permissions(server.Permissions(accepted=False),AUTH)
+        assert server.get_permissions(AUTH)=={"accepted":False}
+        with database.connection() as db:
+            with pytest.raises(server.HTTPException,match="400"):
+                server.check_start(db,[],False)
+
+
+def test_delivery_style_cache_and_episode_preference(tmp_path):
+    assert "cinematic dialogue" in v.voice_prompt("សួស្តី","female","movie")
+    assert v.cache_identity({"tts_engine":"edge"},"female","សួស្តី")==v.cache_identity({"tts_engine":"edge","voice_style":"conversational"},"female","សួស្តី")
+    assert v.cache_identity({"tts_engine":"edge","voice_style":"strong"},"female","សួស្តី")!=v.cache_identity({"tts_engine":"edge","voice_style":"weak"},"female","សួស្តី")
+    with patch.object(database,"DATABASE",tmp_path/"studio.db"):
+        database.init()
+        with database.connection() as db:
+            db.execute("INSERT INTO projects(id,name,source_dir,output_dir) VALUES ('p','P','','')")
+            db.execute("INSERT INTO jobs(id,project_id,source_path) VALUES ('j','p','source.mp4')")
+        assert server.set_voice_style("j",server.DeliveryStyle(voice_style="movie"),AUTH)=={"voice_style":"movie"}
+        with database.connection() as db:
+            assert db.execute("SELECT voice_style FROM jobs WHERE id='j'").fetchone()[0]=="movie"

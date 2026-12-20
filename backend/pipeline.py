@@ -14,7 +14,7 @@ from dialogue_quality import translation_problem
 from speaker_suggestions import casting_prefix
 import hashlib
 import json
-from voice_engines import VoiceSession, cache_identity, preflight
+from voice_engines import VoiceSession, cache_identity, preflight, VOICE_STYLES
 
 stage_devices = {}
 
@@ -71,14 +71,17 @@ def translate(texts, model_name="facebook/nllb-200-distilled-600M", force_cpu=Fa
         results.extend(tokenizer.batch_decode(tokens, skip_special_tokens=True))
     return results
 
-async def speak(text, wav_path, voice_key="male", rate_boost=0):
+async def speak(text, wav_path, voice_key="male", rate_boost=0, style="conversational"):
     import edge_tts
     preset = VOICES.get(voice_key, VOICES["male"])
     target = Path(wav_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     mp3 = target.with_suffix(".mp3")
     wav_tmp = target.with_suffix(".partial.wav")
-    speech = edge_tts.Communicate(text, preset["voice"], rate=f"{int(preset['rate'].rstrip('%'))+rate_boost:+d}%", pitch=preset["pitch"])
+    _,style_rate,style_pitch,style_volume=VOICE_STYLES[style]
+    options=dict(rate=f"{int(preset['rate'].rstrip('%'))+rate_boost+style_rate:+d}%",pitch=f"{int(preset['pitch'].rstrip('Hz'))+style_pitch:+d}Hz")
+    if style!="conversational": options["volume"]=f"{style_volume:+d}%"
+    speech = edge_tts.Communicate(text, preset["voice"], **options)
     for attempt in range(3):
         try:
             await asyncio.wait_for(speech.save(str(mp3)), timeout=90)
@@ -86,7 +89,7 @@ async def speak(text, wav_path, voice_key="male", rate_boost=0):
         except (Exception) as exc:
             if attempt == 2: raise
             await asyncio.sleep(2 ** attempt)
-            speech = edge_tts.Communicate(text, preset["voice"], rate=f"{int(preset['rate'].rstrip('%'))+rate_boost:+d}%", pitch=preset["pitch"])
+            speech = edge_tts.Communicate(text, preset["voice"], **options)
     await asyncio.to_thread(run, [FFMPEG, "-y", "-i", str(mp3), "-ar", "48000", "-ac", "2", str(wav_tmp)])
     if duration(wav_tmp) <= 0: raise ValueError("Empty speech audio")
     await asyncio.to_thread(require_audible_audio,wav_tmp)
