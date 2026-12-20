@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory() as scratch:
     # macOS bundles and NSIS-installed Windows resources. No model download required.
     subprocess.run([str(engine), "--self-test-vad"], env=env, check=True, timeout=120)
     subprocess.run([str(engine), "--self-test-tls"], env=env, check=True, timeout=120)
+    subprocess.run([str(engine), "--self-test-voice-isolation", sys.executable], env=env, check=True, timeout=150)
     proc = subprocess.Popen([str(engine)], env=env)
     try:
         for _ in range(90):

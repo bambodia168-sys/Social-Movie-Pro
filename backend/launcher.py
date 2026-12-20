@@ -27,6 +27,16 @@ if __name__ == "__main__":
         assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED and context.get_ca_certs()
         print("Bundled TLS trust verification passed.", flush=True)
         sys.exit(0)
+    if len(sys.argv)==3 and sys.argv[1]=="--self-test-voice-isolation":
+        import asyncio
+        from voice_engines import spawn_runtime, isolated_python_args, isolated_runtime_env
+        async def check():
+            code = "import torch, torchgen, sys; assert sys.flags.isolated; assert (torch.ones(2)+1).tolist()==[2.,2.]; print('External isolated PyTorch:',torch.__version__)"
+            proc=await spawn_runtime(*isolated_python_args(sys.argv[2],"-c",code),env=isolated_runtime_env())
+            if await asyncio.wait_for(proc.wait(),120):
+                raise RuntimeError("External PyTorch isolation test failed")
+        asyncio.run(check())
+        sys.exit(0)
     if not os.getenv("SMP_LOCAL_TOKEN"):
         raise SystemExit("Missing SMP_LOCAL_TOKEN")
     uvicorn.run("server:app", host="127.0.0.1", port=8765, access_log=False)

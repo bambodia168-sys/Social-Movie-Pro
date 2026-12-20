@@ -67,6 +67,21 @@ async def spawn_runtime(*args, **kwargs):
         finally: dll(str(sys._MEIPASS))
     return await asyncio.create_subprocess_exec(*args,**kwargs)
 
+def isolated_runtime_env():
+    """Do not let frozen-library or Python search paths shadow the user's venv."""
+    env=dict(os.environ)
+    for key in ("PYTHONPATH","PYTHONHOME","PYTHONSTARTUP","PYTHONUSERBASE",
+                "LD_LIBRARY_PATH","DYLD_LIBRARY_PATH","DYLD_FALLBACK_LIBRARY_PATH",
+                "DYLD_FRAMEWORK_PATH","DYLD_FALLBACK_FRAMEWORK_PATH"):
+        env.pop(key,None)
+    env.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_DATASETS_OFFLINE="1")
+    return env
+
+def isolated_python_args(python, *args):
+    # -I also excludes the worker script directory (PyInstaller _internal)
+    # and the user site; -X utf8 makes the JSON protocol portable.
+    return (str(python),"-I","-X","utf8","-u",*map(str,args))
+
 class VoiceSession:
     """Full model stays loaded for one episode only; GGUF runs a bounded CLI per line."""
     def __init__(self, job):
@@ -115,18 +130,21 @@ class VoiceSession:
             else:
                 if self.proc is None:
                     worker=Path(getattr(sys,"_MEIPASS",Path(__file__).parent))/"voxcpm_worker.py"
-                    env={**os.environ,"PYTHONUTF8":"1","HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_DATASETS_OFFLINE":"1"}
-                    # Frozen PyInstaller library environment must not leak into the external venv.
-                    env.pop("LD_LIBRARY_PATH",None)
-                    self.proc=await spawn_runtime(str(runtime_path("voxcpm")),"-u",str(worker),model,self.device,
-                        stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,env=env)
+                    python=runtime_path("voxcpm")
+                    self.proc=await spawn_runtime(*isolated_python_args(python,worker,model,self.device),
+                        cwd=str(python.parent),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,env=isolated_runtime_env())
                 req=json.dumps({"text":voice_prompt(text,key),"seed":voice_seed(key),"output":str(raw)},ensure_ascii=False)
                 self.proc.stdin.write((req+"\n").encode("utf-8"))
                 await self.proc.stdin.drain()
                 line=await asyncio.wait_for(self.proc.stdout.readline(),600)
                 if not line: raise RuntimeError("VoxCPM2 runtime exited. Check the Python environment and available memory.")
                 result=json.loads(line.decode("utf-8"))
-                if not result.get("ok"): raise RuntimeError(result.get("error","VoxCPM2 inference failed"))
+                if not result.get("ok"):
+                    error = result.get("error","VoxCPM2 inference failed")
+                    if "torchgen" in error or "No module named" in error:
+                        raise RuntimeError(f"VoxCPM2 isolated Python runtime: {error}. Check the local runtime in Settings; model weights do not need to be downloaded again.")
+                    raise RuntimeError(f"VoxCPM2 runtime: {error}")
             await asyncio.to_thread(run,[FFMPEG,"-y","-i",str(raw),"-ar","48000","-ac","2",str(tmp)])
             if await asyncio.to_thread(duration,tmp)<=0: raise RuntimeError("Neural engine returned empty audio")
             await asyncio.to_thread(require_audible_audio,tmp)

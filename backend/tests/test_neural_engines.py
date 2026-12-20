@@ -70,9 +70,22 @@ def test_gguf_cli_passes_khmer_and_seed_and_normalizes(tmp_path):
         assert not (tmp_path/"line.neural.wav").exists()
 
 def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
-    import shutil
+    import shutil, venv, subprocess
     shutil.copyfile(Path(v.__file__).with_name("voxcpm_worker.py"),tmp_path/"voxcpm_worker.py")
-    (tmp_path/"voxcpm.py").write_text(
+    # A frozen bundle may carry partial modules next to the worker: those
+    # must not shadow the actual runtime packages.
+    (tmp_path/"voxcpm.py").write_text("raise RuntimeError('bundled module leaked')",encoding="utf-8")
+    (tmp_path/"torchgen").mkdir()
+    (tmp_path/"torchgen"/"__init__.py").write_text("",encoding="utf-8")
+    venv.EnvBuilder(with_pip=False).create(tmp_path/"venv")
+    python=tmp_path/"venv"/("Scripts/python.exe" if sys.platform=="win32" else "bin/python")
+    site=Path(subprocess.check_output([str(python),"-I","-c","import sysconfig; print(sysconfig.get_path('purelib'))"],text=True).strip())
+    (site/"torchgen").mkdir()
+    (site/"torchgen"/"__init__.py").write_text("",encoding="utf-8")
+    (site/"torchgen"/"native_aot_decl.py").write_text("RUNTIME = True",encoding="utf-8")
+    (site/"voxcpm.py").write_text(
+        "from torchgen.native_aot_decl import RUNTIME\n"
+        "assert RUNTIME\n"
         "class VoxCPM:\n"
         " def __init__(self, **kw):\n"
         "  self.tts_model=type('M',(),{'sample_rate':48000})()\n"
@@ -82,13 +95,13 @@ def test_full_worker_protocol_reuses_process_and_releases(tmp_path):
         "  assert kw['cfg_value']==2.0 and kw['inference_timesteps']==20\n"
         "  print('inference log')\n"
         "  return [0]*4800\n",encoding="utf-8")
-    (tmp_path/"soundfile.py").write_text(
+    (site/"soundfile.py").write_text(
         "import wave\n"
         "def write(path,audio,rate):\n"
         " with wave.open(path,'wb') as f:\n"
         "  f.setparams((1,2,rate,0,'NONE','not compressed'))\n"
         "  f.writeframes(bytes([0,16])*len(audio))\n",encoding="utf-8")
-    with patch.object(v,"installed",return_value=str(tmp_path)),patch.object(v,"runtime_path",return_value=Path(sys.executable)),patch.object(sys,"_MEIPASS",str(tmp_path),create=True):
+    with patch.object(v,"installed",return_value=str(tmp_path)),patch.object(v,"runtime_path",return_value=python),patch.object(sys,"_MEIPASS",str(tmp_path),create=True),patch.dict(v.os.environ,{"PYTHONPATH":str(tmp_path)}):
         async def go():
             async with v.VoiceSession({"tts_engine":"voxcpm","device":"cpu"}) as session:
                 await session.speak("សួស្តី",tmp_path/"a.wav","female")
