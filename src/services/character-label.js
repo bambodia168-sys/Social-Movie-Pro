@@ -6,3 +6,11 @@ export function characterLabel(row, voices) {
   }
   return name || voices[row.voice]?.label || 'Unassigned character';
 }
+
+// Keep the same group label in the dialogue table and Cast inspector.
+export function characterGroupLabel(speaker='') {
+  const uncertain = speaker.match(/Uncertain (\d+)$/i);
+  if (uncertain) return 'Uncertain line '+uncertain[1];
+  const group = speaker.match(/Speaker (\d+)$/i);
+  return group ? 'Group '+group[1] : '';
+}

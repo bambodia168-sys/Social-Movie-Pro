@@ -5,6 +5,7 @@ import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import App from '../App.jsx';
 import {activeCaption} from '../services/subtitle-display.js';
 import SubtitleTable from './SubtitleTable.jsx';
+import CastRenderPanel from './CastRenderPanel.jsx';
 import {request} from '../services/api.js';
 
 vi.mock('plyr',()=>({default:class {destroy(){}}}));
@@ -142,6 +143,7 @@ it('offers automatic casting and preserves visible manual voice labels',()=>{
  const {rerender}=render(<SubtitleTable rows={rows} voices={voices} onDetect={detect} onEdit={edit}/>);
  expect(screen.getByText('1 automatic lines · 1 need voice review')).toBeTruthy();
  expect(screen.getByText('Review voice')).toBeTruthy();
+ expect(screen.getByText('Group 01')).toBeTruthy();
  expect(screen.getByText('Manual voice')).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'Detect & assign voices'}));
  expect(detect).toHaveBeenCalledOnce();
@@ -206,4 +208,18 @@ it('shows cast labels instead of internal automatic speaker identifiers',()=>{
  expect(names[1].value).toBe('Mei');
  fireEvent.change(names[0],{target:{value:'Madam Chen'}});
  expect(edit).toHaveBeenCalledWith('a',{speaker:'Madam Chen'});
+});
+
+
+it('locks the matching displayed character group with the selected preset',async()=>{
+ request.mockImplementation(async ()=>[]);
+ const lock=vi.fn(async()=>{});
+ const voices={male:{id:'03',label:'Lead male',khmer:'ប្រុស'},female:{id:'02',label:'Lead female',khmer:'ស្រី'}};
+ const rows=[{speaker:'Auto abcd · Speaker 07',voice:'male'},{speaker:'Auto abcd · Speaker 07',voice:'female'}];
+ render(<CastRenderPanel job={{id:'j',project_id:'p',status:'pending'}} rows={rows} voices={voices} onLockCharacter={lock} onError={vi.fn()} onWatermark={vi.fn()}/>);
+ expect(screen.getByRole('option',{name:'Group 07 · Lead male · 2 lines'})).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Lock character voice'),{target:{value:rows[0].speaker}});
+ fireEvent.change(screen.getAllByPlaceholderText('Character name')[0],{target:{value:'Mr A'}});
+ fireEvent.click(screen.getByRole('button',{name:'Lock voice for all group lines'}));
+ await waitFor(()=>expect(lock).toHaveBeenCalledWith({speaker:rows[0].speaker,name:'Mr A',voice:'male'}));
 });
