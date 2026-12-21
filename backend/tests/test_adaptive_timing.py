@@ -77,3 +77,72 @@ class AdaptiveTimingTests(unittest.TestCase):
                 self.assertLessEqual(cue["end"],5.0)
                 if i+1<len(cues): self.assertLessEqual(cue["end"],cues[i+1]["start"]+.001)
             audio_sync.require_audible_audio(output)
+
+    def test_expanded_window_can_fit_long_cue_and_keeps_cap(self):
+        rows=[{"start":10.,"end":12.},{"start":12.,"end":13.},{"start":30.,"end":31.}]
+        lengths=[10.2,1.6,1.6]
+        groups=audio_sync.timing_groups(rows)
+        self.assertEqual(groups,[[0,1],[2]])
+        # A dense pair fits with a bounded earlier start; independent cue unaffected.
+        self.assertIsNone(audio_sync.reflow_dialogue(rows[:2],lengths[:2],40,max_speed=1.75,early_shift=1.5,late_shift=2,gap_extension=2.5))
+        plan=audio_sync.reflow_dialogue(rows[:2],lengths[:2],40,max_speed=1.75,early_shift=2.5,late_shift=2.5,gap_extension=4)
+        self.assertIsNotNone(plan)
+        self.assertLessEqual(plan[0][0]+plan[0][1],plan[1][0]+1e-8)
+        self.assertTrue(all(d/slot<=1.75 for d,(_,slot) in zip(lengths,plan)))
+        self.assertTrue(all(abs(start-row["start"])<=2.5+1e-8 for row,(start,_) in zip(rows,plan)))
+
+    def test_blockers_do_not_flag_recoverable_short_cues(self):
+        rows=[{"start":1.,"end":2.},{"start":15.,"end":17.},{"start":18.,"end":19.}]
+        self.assertEqual(audio_sync.timing_groups(rows),[[0],[1,2]])
+        self.assertEqual(audio_sync.timing_blockers(rows,[1.6,20.,1.6],25),[1])
+        self.assertEqual(audio_sync.timing_blockers(rows,[1.6,5.12,1.6],25),[])
+
+    def test_pipeline_only_flags_actual_blocker(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);source=root/"source.mp4";source.touch()
+            job={"id":"job","source_path":str(source),"output_dir":d,"output_path":str(root/"out.mp4"),"mode":"auto","consent":1,"auto_timing":True}
+            rows=[{"id":"short","start":1.,"end":2.,"khmer":"ល្អ","voice":"male"},
+                  {"id":"long","start":15.,"end":17.,"khmer":"សួស្តី","voice":"male"},
+                  {"id":"near","start":18.,"end":19.,"khmer":"បាទ","voice":"male"}]
+            async def speak(text,wav,voice,rate_boost=0):
+                wav.parent.mkdir(parents=True,exist_ok=True)
+                wav.write_text("20" if text=="សួស្តី" else "1.6")
+            def length(path):
+                p=Path(path)
+                return float(p.read_text()) if p.suffix==".wav" and p.exists() else 25.
+            def normalize(wav,out,slot,max_speed=1.3):
+                actual=length(wav)
+                if actual/slot>max_speed: raise audio_sync.TimingOverflow("too long")
+                out.parent.mkdir(parents=True,exist_ok=True);out.write_text(str(min(actual,slot)))
+            with patch.object(pipeline,"extract"),patch.object(pipeline,"separate",return_value=("vocals","bg")),patch.object(pipeline,"speak",speak),patch.object(pipeline,"duration",length),patch.object(pipeline,"normalize_segment",side_effect=normalize),patch.object(pipeline,"render") as render:
+                result=asyncio.run(pipeline.process_job(job,rows,lambda *args:None))
+            self.assertTrue(result["review_required"])
+            self.assertEqual([issue["id"] for issue in result["timing_issues"]],["long"])
+            self.assertIn("20.00s",result["timing_issues"][0]["message"])
+            self.assertEqual(result["segments"],rows)
+            render.assert_not_called()
+
+    def test_real_ffmpeg_screenshot_length_patterns(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); source=root/"source.mp4"; bg=root/"bg.wav"; output=root/"output.mp4"
+            ff=audio_sync.run
+            ff(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=blue:s=64x64:r=25:d=15","-c:v","mpeg4",source])
+            ff(["ffmpeg","-v","error","-y","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","15",bg])
+            short=root/"short.wav"; long=root/"long.wav"
+            for target,seconds in [(short,1.6),(long,5.12)]:
+                ff(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"sine=f=440:d={seconds}","-ar","48000","-ac","2",target])
+            job={"id":"job","source_path":str(source),"output_dir":d,"output_path":str(output),"mode":"auto","consent":1,"auto_timing":True}
+            rows=[{"id":str(i),"start":a,"end":b,"khmer":t,"voice":"male"} for i,(a,b,t) in enumerate([
+                (1.,2.,"ល្អ"),(2.,3.,"បាទ"),(10.,12.,"សួស្តី"),(12.,13.,"អរគុណ")])]
+            async def speak(text,path,key,rate_boost=0):
+                path.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(long if text=="សួស្តី" else short,path)
+            with patch.object(pipeline,"extract"),patch.object(pipeline,"separate",return_value=(bg,bg)),patch.object(pipeline,"speak",speak):
+                result=asyncio.run(pipeline.process_job(job,rows,lambda *args:None))
+            self.assertEqual(result.get("output"),str(output),result)
+            self.assertEqual(result["segments"],rows)
+            self.assertAlmostEqual(audio_sync.duration(output),15.,delta=.05)
+            cues=parse_srt((root/"job/khmer.srt").read_text(encoding="utf-8"))
+            self.assertEqual([c["text"] for c in cues],[r["khmer"] for r in rows])
+            self.assertTrue(all(a["end"]<=b["start"]+.001 for a,b in zip(cues,cues[1:])))
+            audio_sync.require_audible_audio(output)

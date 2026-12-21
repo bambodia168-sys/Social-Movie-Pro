@@ -1,4 +1,5 @@
 export const kh = {
+'Automatic recovery found remaining timing conflicts. Check measured durations and adjacent lines before editing, then retry.':'ការកែតម្រូវដោយស្វ័យប្រវត្តិបានរកឃើញបញ្ហាពេលវេលានៅសល់។ ពិនិត្យរយៈពេលសំឡេង និងឃ្លាជាប់គ្នាមុនពេលកែ រួចសាកល្បងម្តងទៀត។',
 'Return to workspace':'ត្រឡប់ទៅកន្លែងធ្វើការ','Processing':'ដំណើរការ','Permissions':'សិទ្ធិ','AI and performance':'AI និងប្រសិទ្ធភាព','System':'ប្រព័ន្ធ','Source · original resolution':'ដើម · គុណភាពបង្ហាញដើម','High quality':'គុណភាពខ្ពស់','Compact · original resolution':'ទំហំតូច · គុណភាពបង្ហាញដើម','Mobile · smaller 1280px':'ទូរសព្ទ · ទំហំតូច 1280px','Limits the longest edge to 1280 px without enlarging smaller videos. Audio defaults to 128 kbps.':'កំណត់ជ្រុងវែងបំផុតត្រឹម 1280 px ដោយមិនពង្រីកវីដេអូតូច។ អត្រាប៊ីតសំឡេងលំនាំដើម 128 kbps។',
 
 'Adjust the flagged timestamps to fit the displayed source video duration, then save and retry.':'កែតម្រូវពេលវេលានៃឃ្លាដែលបានសម្គាល់ឱ្យស្ថិតក្នុងរយៈពេលវីដេអូដើម រួចរក្សាទុក និងសាកល្បងម្ដងទៀត។',

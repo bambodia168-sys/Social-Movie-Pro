@@ -156,6 +156,10 @@ def waveform(path, bins=320):
 MAX_EARLY_SHIFT = 0.85
 MAX_LATE_SHIFT = 1.5
 ALIGN_HEADROOM = .04
+# Last-resort expanded window: bounded drift, never higher tempo or a longer picture.
+EXPANDED_EARLY_SHIFT = 2.5
+EXPANDED_LATE_SHIFT = 2.5
+EXPANDED_GAP_EXTENSION = 4.0
 
 def reflow_dialogue(segments, lengths, video_duration, *, max_speed=MAX_SPEECH_SPEED, early_shift=MAX_EARLY_SHIFT, late_shift=MAX_LATE_SHIFT, gap_extension=MAX_GAP_EXTENSION):
     """Find a bounded, ordered, nonoverlapping layout for all spoken clips.
@@ -193,7 +197,7 @@ def reflow_dialogue(segments, lengths, video_duration, *, max_speed=MAX_SPEECH_S
     result = [None] * len(segments)
     for pos, i in enumerate(order):
         boundary = starts[order[pos+1]] if pos+1 < len(order) else video_duration
-        slot = min(lengths[i], latest_end[i]-starts[i], boundary-starts[i])
+        slot = min(latest_end[i]-starts[i], boundary-starts[i])
         if slot < least[i] - 1e-8:
             return None
         result[i] = (starts[i], slot)
@@ -260,3 +264,54 @@ def trim_quiet_padding(source, output):
     Keep the original raw file and do not trim ordinary quiet speech.
     """
     return trim_digital_padding(source, output, quiet_peak=64, quiet_rms=16, guard_seconds=.12)
+
+
+def timing_groups(segments, *, early_shift=EXPANDED_EARLY_SHIFT, gap_extension=EXPANDED_GAP_EXTENSION):
+    """Separate independent windows. No permitted speech intervals cross a group boundary."""
+    groups = []
+    boundary = -1.
+    for i in sorted(range(len(segments)), key=lambda i: (segments[i]["start"], i)):
+        row = segments[i]
+        earliest = max(0., row["start"] - early_shift)
+        if not groups or earliest >= boundary:
+            groups.append([])
+            boundary = -1.
+        groups[-1].append(i)
+        boundary = max(boundary, row["end"] + gap_extension)
+    return groups
+
+
+def timing_blockers(segments, lengths, video_duration, *, max_speed=ADAPTIVE_SPEECH_SPEEDS[-1],
+                    early_shift=EXPANDED_EARLY_SHIFT, late_shift=EXPANDED_LATE_SHIFT,
+                    gap_extension=EXPANDED_GAP_EXTENSION):
+    """Explain an infeasible plan without dropping audio from the actual render.
+
+    The earliest-finish schedule is a feasibility test for ordered fixed-duration
+    cues. On a conflict, choose the longest cue in the contiguous blocking chain,
+    then recompute to identify a small set of edits. This is diagnostic only.
+    """
+    order = sorted(range(len(segments)), key=lambda i: (segments[i]["start"], i))
+    least = [min(d, d / max_speed + ALIGN_HEADROOM) for d in lengths]
+    excluded = set()
+    while True:
+        cursor = 0.
+        chain = []
+        for i in order:
+            if i in excluded:
+                continue
+            row = segments[i]
+            earliest = max(0., row["start"] - early_shift)
+            if cursor <= earliest:
+                chain = []
+            start = max(cursor, earliest)
+            latest = min(row["start"] + late_shift, row["end"] + gap_extension - least[i],
+                         video_duration - least[i])
+            chain.append(i)
+            if start > latest + 1e-8:
+                # If the cue cannot fit even alone, it is the actual blocker.
+                candidate = i if earliest > latest + 1e-8 else max(chain, key=lambda j: (least[j], j))
+                excluded.add(candidate)
+                break
+            cursor = start + least[i]
+        else:
+            return sorted(excluded)

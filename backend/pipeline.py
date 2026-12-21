@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 from config import FFMPEG, FFPROBE, MODELS
-from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_quiet_padding, require_audible_audio, normalize_source_timings, ADAPTIVE_SPEECH_SPEEDS
+from audio_sync import run, normalize_segment, mix_timeline, duration, available_slot, TimingOverflow, MAX_SPEECH_SPEED, reflow_dialogue, trim_quiet_padding, require_audible_audio, normalize_source_timings, ADAPTIVE_SPEECH_SPEEDS, timing_groups, timing_blockers, EXPANDED_EARLY_SHIFT, EXPANDED_LATE_SHIFT, EXPANDED_GAP_EXTENSION
 
 from voices import VOICES
 from quality import validate_output
@@ -262,6 +262,8 @@ async def _process_job(job, segments, report, save_segments, voice_session):
     timing_issues = []
     export_segments = []
     prepared = []
+    initially_aligned = {}
+    actual_ends = {}
     for i, s in enumerate(segments):
         report("generating_voices", 0.50 + 0.30 * i / max(1, len(segments)))
         key=cache_identity(job,s.get("voice","male"),s["khmer"])
@@ -310,42 +312,85 @@ async def _process_job(job, segments, report, save_segments, voice_session):
                     "message": f"Line {i+1}: Khmer speech {actual:.2f}s, original slot {original_slot:.2f}s, safe available {available:.2f}s. Shorten the Khmer text or adjust the timestamps; normal audio tempo limit 1.30x."})
                 continue
         clips.append((synced, s["start"]))
-        export_segments.append(dict(s, end=min(source_duration, max(s["end"], s["start"]+await asyncio.to_thread(duration, synced)))))
-    if timing_issues and job.get("auto_timing", False):
+        actual_ends[i] = s["start"] + await asyncio.to_thread(duration, synced)
+        export_segments.append(dict(s, end=min(source_duration, max(s["end"], actual_ends[i]))))
+        initially_aligned[i] = (clips[-1], export_segments[-1])
+    # In automatic mode also detect source overlaps or rounding overflow in an
+    # otherwise successful first pass. Never let recovery overlap two voices.
+    auto = job.get("auto_timing", False)
+    if auto and not timing_issues:
+        ordered = sorted(export_segments, key=lambda s: s["start"])
+        if any(end > source_duration + .001 for end in actual_ends.values()) or any(a["end"] > b["start"] + .001 for a,b in zip(ordered, ordered[1:])):
+            timing_issues.append({"message": "Overlapping dialogue needs alignment"})
+    if timing_issues and auto:
         report("reflowing_timeline", 0.80)
         lengths = [item[1] for item in prepared]
-        # First preserve the original 1.30x limits. In automatic mode, try
-        # progressively faster pitch-preserving tempo only if the strict plan
-        # cannot fit. Every cue must fit, without overlaps or cutting audio.
-        for cap in (MAX_SPEECH_SPEED, *ADAPTIVE_SPEECH_SPEEDS):
-            plan = (reflow_dialogue(segments, lengths, source_duration)
-                    if cap == MAX_SPEECH_SPEED else
-                    reflow_dialogue(segments, lengths, source_duration, max_speed=cap,
-                                    early_shift=1.5, late_shift=2.0, gap_extension=2.5))
-            if plan is None:
-                continue
-            recovered, recovered_subtitles = [], []
-            for i, (start, slot) in enumerate(plan):
-                wav, actual, synced = prepared[i]
-                try:
-                    if cap == MAX_SPEECH_SPEED:
-                        await asyncio.to_thread(normalize_segment, wav, synced, slot)
-                    else:
-                        await asyncio.to_thread(normalize_segment, wav, synced, slot, max_speed=cap)
-                    measured = await asyncio.to_thread(duration, synced)
-                    if measured > slot + .001:
-                        raise TimingOverflow("Audio alignment exceeds planned interval")
-                except TimingOverflow:
+        # Reflow independent groups separately. An impossible cue in one scene
+        # no longer hides the successful recovery of another scene.
+        recovered_all, subtitles_all, unresolved = {}, {}, []
+        for group in timing_groups(segments):
+            if all(i in initially_aligned for i in group):
+                initial_rows = [initially_aligned[i][1] for i in group]
+                if all(actual_ends[i] <= source_duration + .001 for i in group) and all(a["end"] <= b["start"] + .001 for a,b in zip(initial_rows, initial_rows[1:])):
+                    recovered_all.update({i:initially_aligned[i][0] for i in group})
+                    subtitles_all.update({i:initially_aligned[i][1] for i in group})
+                    continue
+            rows = [segments[i] for i in group]
+            group_lengths = [lengths[i] for i in group]
+            # Do not accelerate or move a group that already fits. The stricter
+            # original policy is attempted before progressively wider recovery.
+            policies = [(MAX_SPEECH_SPEED, {})] + [
+                (cap, dict(early_shift=1.5, late_shift=2.0, gap_extension=2.5))
+                for cap in ADAPTIVE_SPEECH_SPEEDS
+            ] + [(ADAPTIVE_SPEECH_SPEEDS[-1], dict(
+                early_shift=EXPANDED_EARLY_SHIFT, late_shift=EXPANDED_LATE_SHIFT,
+                gap_extension=EXPANDED_GAP_EXTENSION))]
+            measured_failures = set()
+            for cap, policy in policies:
+                plan = reflow_dialogue(rows, group_lengths, source_duration, **(
+                    {} if cap == MAX_SPEECH_SPEED else dict(max_speed=cap, **policy)))
+                if plan is None:
+                    continue
+                recovered, recovered_subtitles = {}, {}
+                for local, (start, slot) in enumerate(plan):
+                    i = group[local]
+                    wav, actual, synced = prepared[i]
+                    try:
+                        if cap == MAX_SPEECH_SPEED:
+                            await asyncio.to_thread(normalize_segment, wav, synced, slot)
+                        else:
+                            await asyncio.to_thread(normalize_segment, wav, synced, slot, max_speed=cap)
+                        measured = await asyncio.to_thread(duration, synced)
+                        if measured > slot + .001:
+                            raise TimingOverflow("Audio alignment exceeds planned interval")
+                    except TimingOverflow:
+                        measured_failures.add(local)
+                        break
+                    recovered[i] = (synced, start)
+                    recovered_subtitles[i] = dict(segments[i], start=start, end=min(source_duration, start+measured))
+                else:
+                    recovered_all.update(recovered)
+                    subtitles_all.update(recovered_subtitles)
                     break
-                recovered.append((synced, start))
-                recovered_subtitles.append(dict(segments[i], start=start, end=min(source_duration, start+measured)))
             else:
-                clips, export_segments = recovered, recovered_subtitles
-                timing_issues = []
-                break
-        if timing_issues:
-            for issue in timing_issues:
-                issue["message"] += " Adaptive timing recovery (up to 1.75x) could not fit every line without overlap or dialogue loss."
+                blockers = timing_blockers(rows, group_lengths, source_duration)
+                # An analytically feasible plan can still fail real FFmpeg
+                # measurement. Report those actual failing clips, not all cues.
+                blockers = blockers or sorted(measured_failures) or list(range(len(group)))
+                for local in blockers:
+                    i = group[local]
+                    s = segments[i]
+                    actual = lengths[i]
+                    available = available_slot(segments, i, source_duration)
+                    unresolved.append({"id":s.get("id"), "line":i+1,
+                        "message":f"Line {i+1}: Khmer speech {actual:.2f}s; original slot {s['end']-s['start']:.2f}s; "
+                                  f"local safe available {available:.2f}s. Requires at least {actual/ADAPTIVE_SPEECH_SPEEDS[-1]:.2f}s "
+                                  "at the 1.75x tempo cap. Nearby dialogue or video boundaries prevent a complete fit. "
+                                  "Shorten this translation or adjust the timing with adjacent lines visible. No dialogue has been removed."})
+        timing_issues = sorted(unresolved, key=lambda issue:issue["line"])
+        if not timing_issues:
+            clips = [recovered_all[i] for i in range(len(segments))]
+            export_segments = [subtitles_all[i] for i in range(len(segments))]
     if timing_issues:
         return {"review_required": True, "segments": segments, "timing_issues": timing_issues}
 
