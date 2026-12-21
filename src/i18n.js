@@ -1,4 +1,15 @@
 export const kh = {
+'dialogue lines need voice regeneration':'ឃ្លាសន្ទនាត្រូវបង្កើតសំឡេងឡើងវិញ',
+'The synthesized voice was unusually long. Retry to regenerate the flagged phrase using the same cast voice.':'សំឡេងដែលបានបង្កើតមានរយៈពេលវែងខុសធម្មតា។ សាកល្បងបង្កើតឃ្លាដែលបានសម្គាល់ឡើងវិញដោយប្រើសំឡេងតួដដែល។',
+'Save & retry voice':'រក្សាទុក និងបង្កើតសំឡេងឡើងវិញ',
+
+'Awaiting review':'កំពុងរង់ចាំការពិនិត្យ',
+'Review details':'ព័ត៌មានលម្អិតសម្រាប់ការពិនិត្យ',
+'Review next episode':'ពិនិត្យភាគបន្ទាប់',
+'Queue is waiting for dialogue review. Open the episode, correct the flagged lines, then save and retry.':'ជួររង់ចាំការពិនិត្យសន្ទនា។ បើកភាគ កែឃ្លាដែលបានសម្គាល់ រួចរក្សាទុក និងសាកល្បងម្តងទៀត។',
+'Review the highlighted dialogue and save before retrying.':'ពិនិត្យសន្ទនាដែលបានសម្គាល់ រួចរក្សាទុកមុនពេលសាកល្បងម្តងទៀត។',
+'No queued episodes to process.':'គ្មានភាគក្នុងជួរសម្រាប់ដំណើរការ។',
+
 'Automatic recovery found remaining timing conflicts. Check measured durations and adjacent lines before editing, then retry.':'ការកែតម្រូវដោយស្វ័យប្រវត្តិបានរកឃើញបញ្ហាពេលវេលានៅសល់។ ពិនិត្យរយៈពេលសំឡេង និងឃ្លាជាប់គ្នាមុនពេលកែ រួចសាកល្បងម្តងទៀត។',
 'Return to workspace':'ត្រឡប់ទៅកន្លែងធ្វើការ','Processing':'ដំណើរការ','Permissions':'សិទ្ធិ','AI and performance':'AI និងប្រសិទ្ធភាព','System':'ប្រព័ន្ធ','Source · original resolution':'ដើម · គុណភាពបង្ហាញដើម','High quality':'គុណភាពខ្ពស់','Compact · original resolution':'ទំហំតូច · គុណភាពបង្ហាញដើម','Mobile · smaller 1280px':'ទូរសព្ទ · ទំហំតូច 1280px','Limits the longest edge to 1280 px without enlarging smaller videos. Audio defaults to 128 kbps.':'កំណត់ជ្រុងវែងបំផុតត្រឹម 1280 px ដោយមិនពង្រីកវីដេអូតូច។ អត្រាប៊ីតសំឡេងលំនាំដើម 128 kbps។',
 

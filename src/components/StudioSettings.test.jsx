@@ -57,6 +57,35 @@ describe('studio settings',()=>{
    expect(screen.getByRole('button',{name:'Resume',exact:true}).disabled).toBe(true);
   } finally {request.mockImplementation(original)}
  });
+ it('routes a review-only queue to the episode without offering Resume',async()=>{
+  const original=request.getMockImplementation();
+  request.mockImplementation(async path=>path==='/batch/jobs'?[{id:'j',source_path:'S01E001.mp4',status:'awaiting_review',stage:'timing_review',progress:.8,error:'1 line needs timing review'}]:path==='/subtitles/j'?[{id:'s',start:1,end:2,khmer:'សួស្តី',chinese:'你好',speaker:'A',voice:'male',timing_warning:'Line 1: Khmer speech 3s'}]:original(path));
+  render(<App/>);
+  await screen.findByText('Backend connected');
+  expect(screen.getByRole('button',{name:'Resume',exact:true}).disabled).toBe(true);
+  expect(screen.getByRole('button',{name:'Start queue'}).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'Review next episode'}));
+  await screen.findByText('1 dialogue lines need timing review');
+  expect(screen.getByRole('button',{name:'Save & retry timing'}).disabled).toBe(false);
+  expect(request).not.toHaveBeenCalledWith('/batch/resume',expect.anything());
+ });
+ it('distinguishes a runaway voice from ordinary timing review',()=>{
+  const retry=vi.fn();
+  render(<SubtitleTable rows={[{id:'s',start:147.54,end:148.54,khmer:'សល់',chinese:'剩下的',speaker:'A',voice:'neutral',timing_warning:'Line 36: Neural voice produced unexpectedly long speech (13.76s)'}]} voices={{}} onEdit={vi.fn()} onRetry={retry} reviewReady/>);
+  expect(screen.getByText('1 dialogue lines need voice regeneration')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Save & retry voice'}));
+  expect(retry).toHaveBeenCalledOnce();
+ });
+ it('enables Resume only for a paused queue with ready episodes',async()=>{
+  const original=request.getMockImplementation();
+  request.mockImplementation(async path=>path==='/batch/jobs'?[{id:'j',source_path:'video.mp4',status:'pending',progress:0}]:path==='/batch/status'?{running:false,paused:true}:original(path));
+  render(<App/>);
+  await screen.findByText('Backend connected');
+  expect(screen.getByRole('button',{name:'Resume',exact:true}).disabled).toBe(false);
+  expect(screen.getByRole('button',{name:'Start queue'}).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'Resume',exact:true}));
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/batch/resume',{method:'POST'}));
+ });
  it('opens both native import pickers without consent and never redirects to Settings',async()=>{
   render(<App/>);
   await screen.findByText('Backend connected');

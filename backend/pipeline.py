@@ -14,7 +14,7 @@ from dialogue_quality import translation_problem
 from speaker_suggestions import casting_prefix
 import hashlib
 import json
-from voice_engines import VoiceSession, cache_identity, preflight, VOICE_STYLES
+from voice_engines import VoiceSession, cache_identity, preflight, VOICE_STYLES, short_neural_speech_limit
 
 stage_devices = {}
 
@@ -260,6 +260,7 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         return True
     clips = []
     timing_issues = []
+    voice_issues = []
     export_segments = []
     prepared = []
     initially_aligned = {}
@@ -280,6 +281,32 @@ async def _process_job(job, segments, report, save_segments, voice_session):
             trimmed = await asyncio.to_thread(trim_quiet_padding, path, path.with_name(path.stem+"-quiet-v2.wav"))
             return trimmed, await asyncio.to_thread(duration, trimmed) if trimmed != path else length
         wav, actual = await trim_if_needed(wav, actual)
+        # A runaway neural output must not be permanently trapped in the raw
+        # cache or interpreted as genuine dialogue requiring huge time shifts.
+        limit = short_neural_speech_limit(s["khmer"]) if voice_session.engine in ("voxcpm","gguf") else None
+        if limit is not None and actual > limit:
+            original_actual = actual
+            best = None
+            for take in (1, 2):
+                candidate = folder / "voices" / f"{key}-compact-v1-{take}.wav"
+                candidate_raw = candidate
+                if not valid_voice(candidate):
+                    await voice_session.speak(s["khmer"], candidate, s.get("voice","male"), compact_take=take)
+                candidate_length = await asyncio.to_thread(duration, candidate)
+                candidate, candidate_length = await trim_if_needed(candidate, candidate_length)
+                if .18 <= candidate_length <= limit:
+                    if best is None or candidate_length < best[1]: best = (candidate, candidate_length)
+                else:
+                    # Retain the original checkpoint, but do not cache a bad retry forever.
+                    candidate_raw.unlink(missing_ok=True)
+                    if candidate != candidate_raw: candidate.unlink(missing_ok=True)
+                if best and best[1] <= available * MAX_SPEECH_SPEED:
+                    break
+            if best is None:
+                voice_issues.append({"id":s.get("id"),"line":i+1,"kind":"voice_duration",
+                    "message":f"Line {i+1}: Neural voice produced unexpectedly long speech ({original_actual:.2f}s) for a short Khmer phrase. Two same-voice regeneration attempts did not produce a plausible duration. No speech was cut. Check the cast voice and retry or edit the Khmer phrase."})
+                continue
+            wav, actual = best
         # Keep original timing when possible; borrow only the minimum safe gap
         # needed, with a small allowance for FFmpeg atempo rounding.
         slot = original_slot
@@ -315,6 +342,9 @@ async def _process_job(job, segments, report, save_segments, voice_session):
         actual_ends[i] = s["start"] + await asyncio.to_thread(duration, synced)
         export_segments.append(dict(s, end=min(source_duration, max(s["end"], actual_ends[i]))))
         initially_aligned[i] = (clips[-1], export_segments[-1])
+    if voice_issues:
+        # Do not render or run reflow with missing clips.
+        return {"review_required":True,"segments":segments,"timing_issues":voice_issues}
     # In automatic mode also detect source overlaps or rounding overflow in an
     # otherwise successful first pass. Never let recovery overlap two voices.
     auto = job.get("auto_timing", False)

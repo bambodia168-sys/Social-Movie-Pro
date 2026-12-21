@@ -67,6 +67,27 @@ def voice_prompt(text, key, style="conversational"):
     direction=VOICE_STYLES[style][0]
     return f"(Native Cambodian Khmer, {role} voice, {gender}, {direction}, realistic timbre, clear pronunciation, spoken words only, no singing){text.strip()}"
 
+def short_neural_speech_limit(text):
+    """Conservative runaway detection, not a general speech-rate estimator."""
+    import unicodedata
+    units=sum(1 for c in text if not c.isspace() and unicodedata.category(c)[0] not in ("P","C"))
+    # Only very short Khmer utterances: a 13-second single word is not normal.
+    if not any("\u1780" <= c <= "\u17ff" for c in text) or not 1 <= units <= 12:
+        return None
+    return max(5.0, 2.0 + .65 * units)
+
+def compact_voice_prompt(text, key, style, take):
+    # Keep the same cast, style, reference and seed. Change only the delivery
+    # instruction and sentence boundary, never the spoken words.
+    prompt=voice_prompt(text,key,style)
+    directive=("brief single utterance, finish immediately after the supplied words, no repetitions or extra words"
+               if take==1 else "short clear phrase spoken once at a natural flowing pace, stop after the last word")
+    boundary=prompt.index(")")
+    prompt=prompt[:boundary]+", "+directive+prompt[boundary:]
+    if prompt[-1] not in "។៕!?.,！？":
+        prompt+="។"
+    return prompt
+
 def synthesis_steps(job):
     return 20 if job.get("voxcpm_steps")==20 else 10
 
@@ -142,12 +163,13 @@ class VoiceSession:
                     await self.proc.wait()
             self.proc=None
 
-    async def speak(self,text,target,key,rate_boost=0):
+    async def speak(self,text,target,key,rate_boost=0,compact_take=0):
         if self.engine=="edge":
             from pipeline import speak
             if self.style!="conversational":
                 return await speak(text,target,key,rate_boost=rate_boost,style=self.style)
             return await speak(text,target,key,rate_boost=rate_boost) if rate_boost else await speak(text,target,key)
+        prompt=compact_voice_prompt(text,key,self.style,compact_take) if compact_take else voice_prompt(text,key,self.style)
         target=Path(target)
         target.parent.mkdir(parents=True,exist_ok=True)
         raw=target.with_suffix(".neural.wav")
@@ -158,7 +180,7 @@ class VoiceSession:
         try:
             if self.engine=="gguf":
                 # auto uses the installed executable's compiled GPU backend.
-                args=[str(runtime_path("gguf")), "-t", voice_prompt(text,key,self.style), "-o", str(raw), "--seed", str(voice_seed(key))]
+                args=[str(runtime_path("gguf")), "-t", prompt, "-o", str(raw), "--seed", str(voice_seed(key))]
                 if self.device=="cpu": args.append("--cpu")
                 args.extend(str(Path(model)/f) for f in GGUF_FILES)
                 proc=await spawn_runtime(*args,cwd=str(runtime_path("gguf").parent),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
@@ -175,8 +197,8 @@ class VoiceSession:
                         stderr=asyncio.subprocess.DEVNULL,env=isolated_runtime_env())
                 anchor_id=hashlib.sha256(json.dumps(["reference-v1",model,self.device,key,voice_prompt("",key)]).encode()).hexdigest()
                 anchor=ROOT/"voice-references"/(anchor_id+".wav")
-                req=json.dumps({"text":voice_prompt(text,key,self.style),"seed":voice_seed(key),"output":str(raw),
-                    "steps":synthesis_steps(self.job), "reference":str(anchor),
+                req=json.dumps({"text":prompt,"seed":voice_seed(key),"output":str(raw),
+                    "steps":20 if compact_take else synthesis_steps(self.job), "reference":str(anchor),
                     "reference_text":voice_prompt("សួស្តី! ថ្ងៃនេះខ្ញុំសប្បាយចិត្តណាស់។ តើអ្នកសុខសប្បាយទេ?",key)},ensure_ascii=False)
                 self.proc.stdin.write((req+"\n").encode("utf-8"))
                 await self.proc.stdin.drain()

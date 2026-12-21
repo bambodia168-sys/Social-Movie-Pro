@@ -21,7 +21,7 @@ from audio_sync import waveform
 from typing import Literal
 from model_manager import CATALOG, list_models, install_many, reserve, busy as models_busy, installed
 
-app = FastAPI(title="Social Movie Pro", version="0.3.17")
+app = FastAPI(title="Social Movie Pro", version="0.3.18")
 TOKEN = os.environ.get("SMP_LOCAL_TOKEN")
 if not TOKEN:
     raise RuntimeError("SMP_LOCAL_TOKEN is required")
@@ -71,7 +71,7 @@ def startup():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.17"}
+    return {"status": "ok", "service": "social-movie-pro", "version": "0.3.18"}
 
 @app.get("/media/preview/{job_id}")
 def media_preview(job_id: str, token: str, kind: Literal["source", "rendered"]="source"):
@@ -394,9 +394,11 @@ def reconcile_review(db, job_id, edited_ids=()):
     job=db.execute("SELECT status,stage FROM jobs WHERE id=?",(job_id,)).fetchone()
     if job and job["status"]=="awaiting_review" and (job["stage"]=="timing_review" or warnings):
         translation_count=sum(is_translation_warning(w) for w in warnings)
-        timing_count=len(warnings)-translation_count
+        voice_count=sum("Neural voice produced unexpectedly long speech" in w for w in warnings)
+        timing_count=len(warnings)-translation_count-voice_count
         parts=[]
         if translation_count: parts.append(f"{translation_count} dialogue line(s) need translation review.")
+        if voice_count: parts.append(f"{voice_count} dialogue line(s) need voice regeneration.")
         if timing_count: parts.append(f"{timing_count} dialogue line(s) need timing review.")
         db.execute("UPDATE jobs SET stage='timing_review', error=? WHERE id=?",
                    (" ".join(parts) or None,job_id))
@@ -455,7 +457,7 @@ async def execute(jid):
                 issues = result.get("timing_issues", [])
                 for issue in issues:
                     db.execute("UPDATE segments SET timing_warning=? WHERE id=? AND job_id=?", (issue["message"], issue["id"], jid))
-                message = f"{len(issues)} dialogue line(s) need translation review." if any(i.get("kind")=="translation" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Open the episode to see the invalid source timestamps and exact video duration." if any(i.get("kind")=="source_timing" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Automatic recovery could not fit these lines safely. Open the episode to see each line’s measured speech and available time." if issues else None
+                message = f"{len(issues)} dialogue line(s) need translation review." if any(i.get("kind")=="translation" for i in issues) else f"{len(issues)} dialogue line(s) need voice regeneration. Open the episode to retry the same cast voice." if any(i.get("kind")=="voice_duration" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Open the episode to see the invalid source timestamps and exact video duration." if any(i.get("kind")=="source_timing" for i in issues) else f"{len(issues)} dialogue line(s) need timing review. Automatic recovery could not fit these lines safely. Open the episode to see each line’s measured speech and available time." if issues else None
                 db.execute("UPDATE jobs SET status='awaiting_review',stage=?,progress=?,error=? WHERE id=?", ("timing_review" if issues else "awaiting_review", .50 if any(i.get("kind")=="source_timing" for i in issues) else .80 if issues else .50, message, jid))
             else:
                 db.execute("UPDATE jobs SET status='completed',stage='completed',progress=1,error=NULL WHERE id=?",(jid,))
@@ -522,7 +524,13 @@ async def start_queue(authorization: str | None = Header(None),project_id: str |
         raise HTTPException(409, "Batch queue already running")
     with connection() as db:
         rows=db.execute("SELECT * FROM jobs WHERE status IN ('pending','interrupted','ready') AND (? IS NULL OR project_id=?)",(project_id,project_id)).fetchall()
-        if not rows: raise HTTPException(409,"No episodes ready to process")
+        if not rows:
+            # A review hold is not a failed queue operation. Return an actionable
+            # result even if the renderer had a stale ready/paused snapshot.
+            review=db.execute(
+                "SELECT id FROM jobs WHERE status='awaiting_review' AND (? IS NULL OR project_id=?) ORDER BY created_at, episode, id LIMIT 1",
+                (project_id,project_id)).fetchone()
+            return {"status":"review_required","job_id":review["id"]} if review else {"status":"idle"}
         check_start(db, rows, consent)
         eligible_ids={r["id"] for r in rows}
     queue_state["paused"] = False
