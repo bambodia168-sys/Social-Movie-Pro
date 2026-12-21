@@ -1,6 +1,5 @@
 // Import uses one source dialog. Destination is a separate optional preference.
 export async function importMediaRequest({invoke,post,folderMode,mode,consent,outputFolder}) {
-  if (!consent) throw Error('Acknowledge the model and TTS disclosure first.');
   const selection=await invoke(folderMode?'select-folder':'select-video');
   if (!selection || (Array.isArray(selection)&&!selection.length)) return null;
   const files=folderMode?null:(Array.isArray(selection)?selection:[selection]);

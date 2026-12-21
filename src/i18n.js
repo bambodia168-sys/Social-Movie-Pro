@@ -1,4 +1,27 @@
 export const kh = {
+'dialogue lines need voice regeneration':'ឃ្លាសន្ទនាត្រូវបង្កើតសំឡេងឡើងវិញ',
+'The synthesized voice was unusually long. Retry to regenerate the flagged phrase using the same cast voice.':'សំឡេងដែលបានបង្កើតមានរយៈពេលវែងខុសធម្មតា។ សាកល្បងបង្កើតឃ្លាដែលបានសម្គាល់ឡើងវិញដោយប្រើសំឡេងតួដដែល។',
+'Save & retry voice':'រក្សាទុក និងបង្កើតសំឡេងឡើងវិញ',
+
+'Awaiting review':'កំពុងរង់ចាំការពិនិត្យ',
+'Review details':'ព័ត៌មានលម្អិតសម្រាប់ការពិនិត្យ',
+'Review next episode':'ពិនិត្យភាគបន្ទាប់',
+'Queue is waiting for dialogue review. Open the episode, correct the flagged lines, then save and retry.':'ជួររង់ចាំការពិនិត្យសន្ទនា។ បើកភាគ កែឃ្លាដែលបានសម្គាល់ រួចរក្សាទុក និងសាកល្បងម្តងទៀត។',
+'Review the highlighted dialogue and save before retrying.':'ពិនិត្យសន្ទនាដែលបានសម្គាល់ រួចរក្សាទុកមុនពេលសាកល្បងម្តងទៀត។',
+'No queued episodes to process.':'គ្មានភាគក្នុងជួរសម្រាប់ដំណើរការ។',
+
+'Automatic recovery found remaining timing conflicts. Check measured durations and adjacent lines before editing, then retry.':'ការកែតម្រូវដោយស្វ័យប្រវត្តិបានរកឃើញបញ្ហាពេលវេលានៅសល់។ ពិនិត្យរយៈពេលសំឡេង និងឃ្លាជាប់គ្នាមុនពេលកែ រួចសាកល្បងម្តងទៀត។',
+'Return to workspace':'ត្រឡប់ទៅកន្លែងធ្វើការ','Processing':'ដំណើរការ','Permissions':'សិទ្ធិ','AI and performance':'AI និងប្រសិទ្ធភាព','System':'ប្រព័ន្ធ','Source · original resolution':'ដើម · គុណភាពបង្ហាញដើម','High quality':'គុណភាពខ្ពស់','Compact · original resolution':'ទំហំតូច · គុណភាពបង្ហាញដើម','Mobile · smaller 1280px':'ទូរសព្ទ · ទំហំតូច 1280px','Limits the longest edge to 1280 px without enlarging smaller videos. Audio defaults to 128 kbps.':'កំណត់ជ្រុងវែងបំផុតត្រឹម 1280 px ដោយមិនពង្រីកវីដេអូតូច។ អត្រាប៊ីតសំឡេងលំនាំដើម 128 kbps។',
+
+'Adjust the flagged timestamps to fit the displayed source video duration, then save and retry.':'កែតម្រូវពេលវេលានៃឃ្លាដែលបានសម្គាល់ឱ្យស្ថិតក្នុងរយៈពេលវីដេអូដើម រួចរក្សាទុក និងសាកល្បងម្ដងទៀត។',
+'Automatic voice casting':'ការជ្រើសរើសសំឡេងដោយស្វ័យប្រវត្តិ','Detect & assign voices':'រកឃើញ និងកំណត់សំឡេង','automatic lines':'ឃ្លាដែលបានកំណត់ស្វ័យប្រវត្តិ','need voice review':'ត្រូវពិនិត្យសំឡេង','Review voice':'ពិនិត្យសំឡេង','Suggested voice':'សំឡេងដែលបានណែនាំ','Manual voice':'សំឡេងដែលបានកំណត់ដោយដៃ','Acoustic voice suggestions are episode-local; age, gender and family roles are not verified. Manual edits and approvals are protected.':'ការណែនាំសំឡេងផ្អែកលើសូរសព្ទក្នុងភាគនីមួយៗ។ អាយុ ភេទ និងតួនាទីគ្រួសារមិនត្រូវបានផ្ទៀងផ្ទាត់ទេ។ ការកែដោយដៃ និងការអនុម័តត្រូវបានរក្សាទុក។',
+
+'Original source':'វីដេអូដើម','Dubbed output':'វីដេអូបញ្ចូលសំឡេង','Original':'ដើម','Khmer dubbed':'សំឡេងខ្មែរ','Preview audio source':'ប្រភពសំឡេង','Exported file':'ឯកសារនាំចេញ','Copy path':'ចម្លងទីតាំងឯកសារ','Playing original audio with editable subtitles.':'កំពុងចាក់សំឡេងដើមជាមួយចំណងជើងរងដែលអាចកែបាន។','Playing exported audio. Original burned-in subtitles may remain visible.':'កំពុងចាក់សំឡេងដែលបាននាំចេញ។ អក្សរដែលជាប់ក្នុងវីដេអូដើមអាចនៅតែបង្ហាញ។',
+
+'Automatic recovery could not fit these lines. Check the measured durations below, edit if needed, or retry.':'ការកែសម្រួលស្វ័យប្រវត្តិមិនអាចបញ្ចូលបន្ទាត់ទាំងនេះបានទេ។ សូមពិនិត្យរយៈពេល កែសម្រួល ឬសាកល្បងម្តងទៀត។',
+'Automatic timing recovery':'កែសម្រួលពេលវេលាដោយស្វ័យប្រវត្តិ','Preview and workspace':'ការមើលជាមុន និងកន្លែងធ្វើការ','Show subtitles':'បង្ហាញចំណងជើងរង','Show watermark preview':'បង្ហាញរូបសញ្ញាជាមុន','Show editing timeline':'បង្ហាញបន្ទាត់ពេលវេលា','Subtitle language':'ភាសាចំណងជើងរង','Subtitle size':'ទំហំចំណងជើងរង','Save & retry timing':'រក្សាទុក និងសាកល្បងពេលវេលាម្ដងទៀត','Show flagged lines only':'បង្ហាញតែបន្ទាត់ដែលមានបញ្ហា',
+'Suggested starting profile':'ទម្រង់ណែនាំសម្រាប់ចាប់ផ្តើម','AI engine and performance':'ម៉ាស៊ីន AI និងប្រសិទ្ធភាព','Performance profile':'ទម្រង់ប្រសិទ្ធភាព','Standard':'ស្តង់ដារ','Lite — low memory':'ស្រាល — ប្រើ RAM តិច','Balanced — experimental GGUF':'តុល្យភាព — GGUF សាកល្បង','Professional — local neural':'វិជ្ជាជីវៈ — AI មូលដ្ឋាន','Khmer voice engine':'ម៉ាស៊ីនសំឡេងខ្មែរ','Speech recognition':'សម្គាល់សំឡេង','Hardware acceleration':'បង្កើនល្បឿនដោយផ្នែករឹង','Automatic':'ស្វ័យប្រវត្តិ','Optional runtime':'ម៉ាស៊ីនដំណើរការបន្ថែម','Not installed':'មិនទាន់ដំឡើង','Detected — not yet tested':'បានរកឃើញ — មិនទាន់សាកល្បង','Model weights':'ឯកសារម៉ូដែល','Installed':'បានដំឡើង','Download in Model Manager':'ទាញយកក្នុងកម្មវិធីគ្រប់គ្រងម៉ូដែល','Optional':'ជាជម្រើស','Download selected profile models':'ទាញយកម៉ូដែលតាមទម្រង់ដែលបានជ្រើស','Save defaults for new imports':'រក្សាទុកលំនាំដើមសម្រាប់វីដេអូថ្មី','Apply to unfinished episodes in selected project':'អនុវត្តទៅភាគដែលមិនទាន់បញ្ចប់ក្នុងគម្រោង','AI defaults saved':'បានរក្សាទុកការកំណត់ AI','Updated episodes':'ភាគដែលបានធ្វើបច្ចុប្បន្នភាព',
+
 'dialogue lines need timing review':'បន្ទាត់សន្ទនាត្រូវពិនិត្យពេលវេលា','Shorten the highlighted Khmer lines or adjust their timestamps, then process the episode again.':'កាត់បន្ថយអត្ថបទខ្មែរដែលបានសម្គាល់ ឬកែពេលវេលា រួចដំណើរការភាគនេះម្ដងទៀត។','Jump to first issue':'ទៅកាន់បញ្ហាដំបូង',
 'Review timing':'ពិនិត្យពេលវេលាសន្ទនា',
 'Settings':'ការកំណត់','Studio settings':'ការកំណត់ស្ទូឌីយោ','Close settings':'បិទការកំណត់','AI model and media permissions':'សិទ្ធិប្រើប្រាស់ម៉ូដែល AI និងមេឌៀ','System performance':'ដំណើរការប្រព័ន្ធ','Done':'រួចរាល់','Dismiss':'បិទ','Error details':'ព័ត៌មានលម្អិតអំពីកំហុស','Confirm AI model permissions in Settings to download models.':'បញ្ជាក់សិទ្ធិប្រើប្រាស់ម៉ូដែល AI ក្នុងការកំណត់ ដើម្បីទាញយកម៉ូដែល។',

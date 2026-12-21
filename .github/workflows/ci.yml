@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, develop/initial-platform]
+    branches: [main, develop/initial-platform, develop/v0.3.0-neural]
   pull_request:
 jobs:
   frontend:
@@ -14,7 +14,7 @@ jobs:
       - run: npm install
       - run: npm run build:ui
       - run: npx vitest run src/components/StudioSettings.test.jsx
-      - run: node --test scripts/sign-macos-adhoc.test.cjs scripts/import-media.test.mjs
+      - run: node --test scripts/sign-macos-adhoc.test.cjs scripts/import-media.test.mjs scripts/local-api.test.cjs
   backend:
     runs-on: ubuntu-latest
     steps:
@@ -23,5 +23,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: python -m pip install pytest fastapi httpx uvicorn
+      - run: python -m pip install pytest fastapi httpx uvicorn certifi
       - run: SMP_LOCAL_TOKEN=ci-test SMP_HOME=$(mktemp -d) PYTHONPATH=backend python -m pytest -q backend/tests
